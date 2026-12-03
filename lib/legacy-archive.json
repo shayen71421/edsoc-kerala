@@ -1,0 +1,396 @@
+{
+  "events": [
+    {
+      "slug": "archive-odyssey-session-2-cyber-security-secops",
+      "title": "ODYSSEY Session 2: Cyber Security SecOps",
+      "date": "2025-08-25",
+      "description": "A chapter webinar introducing undergraduates to security operations."
+    },
+    {
+      "slug": "archive-futureframe",
+      "title": "FutureFrame",
+      "date": "2025-08-23",
+      "description": "A joint webinar with the Computer Society of India’s Trivandrum Chapter on foundations for the AI era."
+    },
+    {
+      "slug": "archive-odyssey-session-1-web3",
+      "title": "ODYSSEY Session 1: Web3",
+      "date": "2025-08-09",
+      "description": "The opening session of the chapter’s ODYSSEY series explored Web3."
+    },
+    {
+      "slug": "archive-keam-s-over-what-next",
+      "title": "KEAM’s Over – What Next?",
+      "date": "2025-06-07",
+      "description": "Dr Achuthsankar led an online discussion about choices after KEAM."
+    },
+    {
+      "slug": "archive-spark-up",
+      "title": "Spark Up",
+      "date": "2025-05-30",
+      "description": "An undergraduate entrepreneurship and problem-solving programme held online on May 30 and June 2."
+    },
+    {
+      "slug": "archive-f2f-2025",
+      "title": "F2F 2025",
+      "date": "2025-03-09",
+      "description": "An induction meeting for the 2025 Student Leadership Team in Kochi."
+    },
+    {
+      "slug": "archive-agm-2024",
+      "title": "AGM 2024",
+      "date": "2025-04-09",
+      "description": "The chapter’s 2024 annual meeting took place in Kochi in April 2025 and included the Edupulse release."
+    },
+    {
+      "slug": "archive-leading-the-change-women-at-helm",
+      "title": "Leading the Change: Women at Helm",
+      "date": "2024-03-23",
+      "description": "An online chapter panel on women’s leadership and empowerment."
+    },
+    {
+      "slug": "archive-unarv",
+      "title": "UNARV",
+      "date": "2024-02-23",
+      "description": "A chapter programme held at FISAT in Angamaly."
+    },
+    {
+      "slug": "archive-udaan-2-0",
+      "title": "UDAAN 2.0",
+      "date": "2025-01-04",
+      "description": "An engineering outreach programme organised by the chapter in association with IEEE SB SNGCE."
+    },
+    {
+      "slug": "archive-protalks-episode-8-bridging-engineering-and-advocacy",
+      "title": "ProTalks Episode 8: Bridging Engineering and Advocacy",
+      "date": "2024-12-28",
+      "description": "Dr Sneha Satish Hedge spoke about connections between engineering and advocacy."
+    },
+    {
+      "slug": "archive-protalks-episode-7-advancements-in-weather-prediction",
+      "title": "ProTalks Episode 7: Advancements in Weather Prediction",
+      "date": "2024-10-31",
+      "description": "A ProTalks webinar exploring how meteorologists address forecast uncertainty."
+    },
+    {
+      "slug": "archive-protalks-episode-6-preparing-engineering-students-for-industry",
+      "title": "ProTalks Episode 6: Preparing Engineering Students for Industry",
+      "date": "2024-09-18",
+      "description": "A ProTalks session on preparing engineering students for industry."
+    },
+    {
+      "slug": "archive-pro-talks-episode-5-creating-a-million-entrepreneurs",
+      "title": "Pro Talks Episode 5: Creating a Million Entrepreneurs",
+      "date": "2024-07-29",
+      "description": "Prof Rajesh Nair discussed entrepreneurship in the fifth ProTalks episode."
+    },
+    {
+      "slug": "archive-protalks-episode-4-professional-values",
+      "title": "ProTalks Episode 4: Professional Values",
+      "date": "2024-06-27",
+      "description": "Dr K. Kesavasamy spoke about professional values in the fourth ProTalks episode."
+    },
+    {
+      "slug": "archive-pro-talks-episode-3-a-walk-through-robotics-technologies",
+      "title": "Pro Talks Episode 3: A Walk through Robotics Technologies",
+      "date": "2024-05-02",
+      "description": "Dr V.R. Jisha led a ProTalks session on robotics technologies."
+    },
+    {
+      "slug": "archive-pro-talks-episode-2-indian-space-research-a-brief-insight-and-career-opp",
+      "title": "Pro Talks Episode 2: Indian Space Research – A Brief Insight and Career Opportunities",
+      "date": "",
+      "description": "A ProTalks session on Indian space research and career paths in the sector."
+    },
+    {
+      "slug": "archive-pro-talks-episode-1-launch-vehicle-mission-design-challenges",
+      "title": "Pro Talks Episode 1: Launch Vehicle Mission Design – Challenges",
+      "date": "2024-03-29",
+      "description": "The opening ProTalks episode explored challenges in launch vehicle mission design."
+    },
+    {
+      "slug": "archive-sheinspires-celebrating-women-in-stem",
+      "title": "SheInspires – Celebrating Women in STEM",
+      "date": "2024-03-07",
+      "description": "A March 7–10 video competition on women role models in STEM."
+    },
+    {
+      "slug": "archive-her-story",
+      "title": "Her Story",
+      "date": "2024-03-06",
+      "description": "A chapter initiative with colleges in Kerala focused on opportunities and leadership for women and girls."
+    },
+    {
+      "slug": "archive-face-to-face-meeting-2024",
+      "title": "Face-to-Face Meeting 2024",
+      "date": "2024-02-25",
+      "description": "The chapter welcomed its 2024 student and professional teams and recognised the outgoing student team."
+    },
+    {
+      "slug": "archive-agm-2023",
+      "title": "AGM 2023",
+      "date": "2023-05-01",
+      "description": "The chapter met to review its activities, finances and plans and to recognise volunteers."
+    },
+    {
+      "slug": "archive-talk-on-stellar-ascent-wesat-s-odyssey-from-campus-to-cosmos",
+      "title": "Talk on “Stellar Ascent: WeSAT’s Odyssey from Campus to Cosmos”",
+      "date": "",
+      "description": "HerQuest episode seven covered the WeSAT payload and the work of women at LBS Institute of Technology for Women."
+    },
+    {
+      "slug": "archive-discovering-stem-unleashing-curiosity",
+      "title": "Discovering STEM: Unleashing Curiosity",
+      "date": "",
+      "description": "An outreach activity at Fugeniz.X 23 introducing pre-university and non-engineering students to STEM."
+    },
+    {
+      "slug": "archive-talk-on-reaching-for-the-stars-women-in-space-science-and-the-wonders-of",
+      "title": "Talk on “Reaching for the Stars: Women in Space Science and the Wonders of Space Technology”",
+      "date": "",
+      "description": "A World Space Week episode of HerQuest about women in space science."
+    },
+    {
+      "slug": "archive-steam-for-social-good-2023",
+      "title": "STEAM for Social Good 2023",
+      "date": "",
+      "description": "An offline coding camp for students in classes 7–10, organised with IEEE SIGHT Kerala Section and AMMACHI Labs."
+    },
+    {
+      "slug": "archive-udaan",
+      "title": "Udaan",
+      "date": "",
+      "description": "An introduction to engineering for pre-university students, covering practical and soft skills."
+    },
+    {
+      "slug": "archive-rebooted",
+      "title": "RebootEd",
+      "date": "",
+      "description": "A two-day chapter programme at College of Engineering, Vadakara for learners returning to education."
+    },
+    {
+      "slug": "archive-talk-on-evolution-of-education-a-teacher-s-journey-across-generations",
+      "title": "Talk on “Evolution of Education: A Teacher’s Journey Across Generations”",
+      "date": "",
+      "description": "HerQuest episode four explored how teaching and education have changed across generations."
+    },
+    {
+      "slug": "archive-the-evolution-of-lights-and-the-engineering-brilliance-of-blue-light",
+      "title": "The Evolution of Lights and the Engineering Brilliance of Blue Light",
+      "date": "",
+      "description": "A chapter session about lighting technologies and the engineering behind blue light."
+    },
+    {
+      "slug": "archive-stem-py-python-training-for-school-students",
+      "title": "STEM.py: Python Training for School Students",
+      "date": "",
+      "description": "A joint programme for school students with six online Python sessions and a practical day at NIT Calicut."
+    },
+    {
+      "slug": "archive-build-up-your-skills-and-make-your-going-bright",
+      "title": "Build up your skills and make your going bright",
+      "date": "",
+      "description": "Dr O.T. Remadevi led a webinar on employability skills and personal development."
+    },
+    {
+      "slug": "archive-challenges-and-opportunities-for-women-on-boards",
+      "title": "Challenges and Opportunities for Women on Boards",
+      "date": "",
+      "description": "A chapter interview on opportunities and barriers for women serving on boards."
+    },
+    {
+      "slug": "archive-industry-nexus",
+      "title": "Industry Nexus",
+      "date": "",
+      "description": "A chapter talk about collaboration between industry and academia."
+    },
+    {
+      "slug": "archive-ieee-education-society-kerala-chapter-face-to-face-meeting-2023",
+      "title": "IEEE Education Society Kerala Chapter Face to Face Meeting 2023",
+      "date": "",
+      "description": "An executive committee meeting convened by the chapter in 2023."
+    },
+    {
+      "slug": "archive-educast",
+      "title": "EduCAST",
+      "date": "",
+      "description": "An IEEE Education Week podcast competition on emotional and psychological perspectives in education."
+    },
+    {
+      "slug": "archive-first-episode-herquest",
+      "title": "First Episode HerQuest",
+      "date": "",
+      "description": "The opening HerQuest session featured Prof Gayathri Manikutty speaking about IEEE volunteering."
+    },
+    {
+      "slug": "archive-workshop-on-technology-awareness-for-women",
+      "title": "Workshop on Technology Awareness for Women",
+      "date": "",
+      "description": "A chapter technology-awareness workshop held in association with IEEE PES SBC CET."
+    },
+    {
+      "slug": "archive-agm-2022",
+      "title": "AGM 2022",
+      "date": "2022-12-04",
+      "description": "The chapter held its annual meeting at Marine Drive, Kochi."
+    },
+    {
+      "slug": "archive-explore-your-potential-with-education-society",
+      "title": "Explore Your Potential With Education Society",
+      "date": "2022-10-10",
+      "description": "Prof Muhammed Kasim S led a chapter membership-development session."
+    },
+    {
+      "slug": "archive-step-up-school-teachers-electronics-practicals-upskilling-program",
+      "title": "STEP-UP: School Teachers’ Electronics Practicals Upskilling Program",
+      "date": "",
+      "description": "A practical training programme for higher secondary teachers in analogue and digital electronics."
+    },
+    {
+      "slug": "archive-steam-for-social-good-iot-and-app-development",
+      "title": "STEAM for Social Good: IoT and App Development",
+      "date": "",
+      "description": "A training and makethon programme introducing students to IoT and app development."
+    },
+    {
+      "slug": "archive-matt-offline-training",
+      "title": "MATT Offline Training",
+      "date": "2022-07-31",
+      "description": "An in-person MATT session on membership development and executive committee training."
+    },
+    {
+      "slug": "archive-session-on-google-workspace-placement-training",
+      "title": "Session on Google Workspace & Placement Training",
+      "date": "2022-07-16",
+      "description": "A chapter MATT session combining Google Workspace skills and placement preparation."
+    },
+    {
+      "slug": "archive-workshop-women-empowerment-for-housewives",
+      "title": "Workshop: Women Empowerment for Housewives",
+      "date": "2022-08-06",
+      "description": "The chapter and IEEE SB CET held a technology-focused workshop for local homemakers in Thiruvananthapuram."
+    },
+    {
+      "slug": "archive-online-workshop-micropython",
+      "title": "Online Workshop: Micropython",
+      "date": "2022-07-27",
+      "description": "An online introductory MicroPython workshop in the MATT series."
+    },
+    {
+      "slug": "archive-talk-session-master-the-arts-of-master-of-ceremony",
+      "title": "Talk Session: Master the arts of Master of Ceremony",
+      "date": "2022-07-09",
+      "description": "A MATT talk on hosting and emceeing events."
+    },
+    {
+      "slug": "archive-md-session-on-ieee",
+      "title": "MD Session on IEEE",
+      "date": "2022-06-26",
+      "description": "A MATT membership-development session on IEEE, with Er Karthik K."
+    },
+    {
+      "slug": "archive-panel-discussion-benefits-and-opportunities-in-ieee-education-society",
+      "title": "Panel discussion: Benefits and opportunities in IEEE Education Society",
+      "date": "2022-07-08",
+      "description": "A chapter panel about membership benefits and opportunities in IEEE Education Society."
+    },
+    {
+      "slug": "archive-talk-session-evaluating-impact-of-ieee-stem-initiatives",
+      "title": "Talk Session: Evaluating Impact of IEEE STEM Initiatives",
+      "date": "2022-07-04",
+      "description": "A MATT talk on evaluating the impact of STEM programmes."
+    },
+    {
+      "slug": "archive-panel-discussion-career-in-industry-vs-academia",
+      "title": "Panel Discussion: Career in Industry vs Academia",
+      "date": "2022-05-14",
+      "description": "A chapter panel comparing careers in industry and academia."
+    },
+    {
+      "slug": "archive-mapping-the-universe-in-3d",
+      "title": "Mapping the Universe in 3D",
+      "date": "2022-05-21",
+      "description": "An online chapter talk about three-dimensional mapping of the universe."
+    },
+    {
+      "slug": "archive-future-trends-and-research-to-enhance-learning-in-engineering",
+      "title": "Future Trends and Research to Enhance Learning in Engineering",
+      "date": "2022-05-07",
+      "description": "A talk on engineering education research in association with IEEE Education Society Hyderabad Chapter."
+    },
+    {
+      "slug": "archive-recharge-without-charge-how-to-handle-stress-and-manage-it",
+      "title": "Recharge without charge | How to handle stress and manage it",
+      "date": "2022-04-30",
+      "description": "A stress-management session organised with Mind Empowered."
+    },
+    {
+      "slug": "archive-f2f-edsoc-face-to-face-meeting",
+      "title": "F2F | EdSoc – Face to Face Meeting",
+      "date": "2022-04-24",
+      "description": "A chapter executive committee meeting at the Kerala Section office in Kochi."
+    },
+    {
+      "slug": "archive-causal-ai-opportunities-and-challenges",
+      "title": "CAUSAL AI – OPPORTUNITIES AND CHALLENGES",
+      "date": "2022-04-22",
+      "description": "The chapter hosted a webinar on opportunities and challenges in causal AI."
+    },
+    {
+      "slug": "archive-can-science-and-technology-help-save-planet-earth",
+      "title": "Can Science and Technology Help Save Planet Earth?",
+      "date": "2022-03-20",
+      "description": "A science and environmental technology webinar for high school students in Kerala."
+    },
+    {
+      "slug": "archive-fireside-chat-1",
+      "title": "Fireside Chat #1",
+      "date": "2022-03-08",
+      "description": "An International Women’s Day fireside chat with IEEE EdSoc women professionals."
+    },
+    {
+      "slug": "archive-webinar-on-building-unshakeable-self-confidence-and-self-esteem",
+      "title": "Webinar on Building Unshakeable Self Confidence and Self Esteem",
+      "date": "2022-02-27",
+      "description": "A chapter webinar on self-confidence and self-esteem with Sreela Menon."
+    },
+    {
+      "slug": "archive-macaulay-after-effects-that-slows-down-indian-engineering-education",
+      "title": "Macaulay After-Effects That Slows Down Indian Engineering Education",
+      "date": "2022-02-05",
+      "description": "A chapter webinar on the historical influences shaping Indian engineering education."
+    },
+    {
+      "slug": "archive-chapter-annual-general-meeting-january-2022",
+      "title": "Chapter Annual General Meeting, January 2022",
+      "date": "2022-01-02",
+      "description": "The chapter’s annual general meeting was held in Kollam."
+    },
+    {
+      "slug": "archive-idea-pitching-competition-post-covid-higher-education-innovations-for-th",
+      "title": "Idea Pitching competition – “Post-Covid Higher Education – Innovations for the Way Forward”",
+      "date": "",
+      "description": "A chapter idea-pitching competition for student proposals on post-Covid higher education."
+    }
+  ],
+  "achievements": [
+    {
+      "slug": "student-leadership-award-2026",
+      "title": "IEEE Education Society Student Leadership Award — Robin Francis",
+      "period": "2026",
+      "description": "IEEE Education Society recognised Robin Francis with its 2026 Student Leadership Award."
+    },
+    {
+      "slug": "student-leadership-award-2024",
+      "title": "IEEE Education Society Student Leadership Award — Akshay R S",
+      "period": "2024",
+      "description": "IEEE Education Society recognised Akshay R S for student leadership. The IEEE Kerala Section’s 2024 Region 10 report records the award."
+    },
+    {
+      "slug": "student-leadership-award-2023",
+      "title": "IEEE Education Society Student Leadership Award — Ayisha E. A.",
+      "period": "2023",
+      "description": "IEEE Education Society recognised Ayisha E. A., a former Student Representative for the Kerala Chapter, with its 2023 Student Leadership Award."
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+.aw-page { --aw-accent: #ff9b59; }
+.aw-intro { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 24px; padding: clamp(24px, 5vw, 66px); border: 1px solid #573823; border-radius: 24px; background: radial-gradient(ellipse at 98% 0%, #532f19 0%, transparent 64%), #181715; }
+.aw-intro h1 { font-size: clamp(2.7rem, 7vw, 6rem); line-height: .97; letter-spacing: -.06em; }
+.aw-intro p { color: #ded1c8; max-width: 48ch; margin: 18px 0 0; font-size: clamp(1rem, 2vw, 1.16rem); }
+.aw-intro nav { display: flex; flex-wrap: wrap; gap: 8px; }
+.aw-intro nav a,.aw-archive-head nav a { display: inline-flex; gap: 7px; align-items: center; min-height: 44px; padding: 0 12px; border-radius: 999px; border: 1px solid #77543c; background: #241a14; font-size: .85rem; font-weight: 750; }
+.aw-intro nav a:hover,.aw-archive-head nav a:hover { border-color: var(--aw-accent); color: var(--aw-accent); }
+.aw-section { margin-top: clamp(38px, 6vw, 76px); scroll-margin-top: 90px; }
+.aw-section h2 { font-size: clamp(1.85rem, 4vw, 3.15rem); letter-spacing: -.045em; margin-bottom: 20px; }
+.aw-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.aw-card,.aw-winner { min-width: 0; background: #191919; border: 1px solid #383532; border-radius: 16px; overflow: hidden; overflow-wrap: anywhere; }
+.aw-card { display: flex; flex-direction: column; align-items: stretch; gap: 9px; padding: clamp(14px, 2vw, 20px); }
+.aw-card-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; }
+.aw-card-heading h3 { flex: 1 1 13ch; min-width: 0; }
+.aw-card h3 { font-size: clamp(1.15rem, 2vw, 1.5rem); line-height: 1.13; }
+.aw-card p,.aw-winner-copy p { color: var(--sub); margin: 0; }
+.aw-card details { border-top: 1px solid #3c3733; }
+.aw-card summary { color: var(--aw-accent); cursor: pointer; font-weight: 750; padding: 9px 0; min-height: 40px; }
+.aw-criteria { display: grid; gap: 14px; padding-bottom: 10px; }
+.aw-criteria ul { margin: 5px 0 0; padding-left: 20px; color: var(--sub); }
+.aw-criteria li+li { margin-top: 5px; }
+.aw-button { max-width: 100%; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 14px; border: 1px solid transparent; border-radius: 8px; background: var(--aw-accent); color: #1d120b; font: inherit; font-size: .85rem; font-weight: 800; white-space: normal; text-align: left; }
+.aw-button:disabled { background: #262321; color: #ccc0b8; border-color: #443b35; cursor: default; }
+.aw-archive-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.aw-archive-head h2 { margin-bottom: 0; }
+.aw-archive-head nav { display: flex; flex-wrap: wrap; gap: 7px; }
+.aw-year { margin-top: 26px; padding-top: 16px; border-top: 1px solid #3c3733; scroll-margin-top: 90px; }
+.aw-year > h3 { color: var(--aw-accent); margin-bottom: 15px; font-size: 1.6rem; }
+.aw-winners { display: grid; gap: 14px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.aw-poster { display: grid; place-items: center; aspect-ratio: 1; background: #111; }
+.aw-poster img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.aw-winner-copy { padding: 14px; display: grid; gap: 6px; }
+.aw-winner-copy .aw-award-name { color: var(--aw-accent); font-size: .76rem; font-weight: 800; }
+.aw-winner-copy h4 { font-size: .97rem; line-height: 1.22; }
+.aw-page a:focus-visible,.aw-page summary:focus-visible { outline: 2px solid var(--aw-accent); outline-offset: 3px; }
+@media (max-width: 850px) { .aw-intro { grid-template-columns: 1fr; } .aw-winners { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .aw-grid { grid-template-columns: minmax(0, 1fr); } .aw-winners { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
