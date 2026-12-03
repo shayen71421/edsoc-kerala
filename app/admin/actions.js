@@ -11,6 +11,7 @@ import { saveCollection } from '../../lib/collections';
 import { validDate } from '../../lib/dates';
 import { sections } from '../../lib/sections';
 import { paperPdfPath } from '../../lib/urls';
+import { withWriteLock } from '../../lib/store';
 
 export async function login(_previous, form) {
   const username = String(form.get('username') ?? '');
@@ -246,9 +247,11 @@ export async function uploadImage(section, form) {
     const { format } = await source.metadata();
     if (!['jpeg', 'png', 'webp'].includes(format)) return { error: 'Choose a JPEG, PNG, or WebP image.' };
     const image = await source.rotate().resize({ width: 1800, height: 1800, fit: 'inside', withoutEnlargement: true }).webp({ quality: 86 }).toBuffer();
-    await mkdir(mediaDir, { recursive: true, mode: 0o700 });
     const name = section + '-' + randomUUID() + '.webp';
-    await writeFile(path.join(mediaDir, name), image, { flag: 'wx', mode: 0o600 });
+    await withWriteLock(async () => {
+      await mkdir(mediaDir, { recursive: true, mode: 0o700 });
+      await writeFile(path.join(mediaDir, name), image, { flag: 'wx', mode: 0o600 });
+    });
     return { url: '/media/' + name };
   } catch {
     return { error: 'The image could not be processed or saved.' };
@@ -267,8 +270,10 @@ export async function uploadPaperPdf(form) {
       return { error: 'This file is not a complete PDF.' };
     }
     const name = 'papers-' + randomUUID() + '.pdf';
-    await mkdir(mediaDir, { recursive: true, mode: 0o700 });
-    await writeFile(path.join(mediaDir, name), bytes, { flag: 'wx', mode: 0o600 });
+    await withWriteLock(async () => {
+      await mkdir(mediaDir, { recursive: true, mode: 0o700 });
+      await writeFile(path.join(mediaDir, name), bytes, { flag: 'wx', mode: 0o600 });
+    });
     return { url: '/media/' + name };
   } catch {
     return { error: 'The PDF could not be saved.' };

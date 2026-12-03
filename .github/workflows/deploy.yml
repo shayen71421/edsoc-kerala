@@ -1,0 +1,75 @@
+name: Deploy cPanel
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: edsoc-cpanel-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Inspect hosting before choosing build configuration
+        id: hosting
+        env:
+          CPANEL_HOST: ${{ secrets.CPANEL_HOST }}
+          CPANEL_USERNAME: ${{ secrets.CPANEL_USERNAME }}
+          CPANEL_API_TOKEN: ${{ secrets.CPANEL_API_TOKEN }}
+          DEPLOY_BASE_PATH: ${{ vars.DEPLOY_BASE_PATH }}
+          DEPLOY_HTACCESS: ${{ vars.DEPLOY_HTACCESS }}
+        run: python3 scripts/deploy-cpanel.py prepare
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ steps.hosting.outputs.node_version }}
+
+      - run: npm ci
+      - name: Deployment failure and CMS preservation tests
+        run: |
+          node --test scripts/deployment.test.mjs
+          python3 -m unittest discover -s scripts -p 'test_*.py'
+          bash -n scripts/package-cpanel.sh
+
+      - name: Build for the verified public URL
+        env:
+          NEXT_PUBLIC_BASE_PATH: ${{ steps.hosting.outputs.base_path }}
+          NEXT_TELEMETRY_DISABLED: '1'
+          EDSOC_DATA_DIR: ${{ runner.temp }}/edsoc-build-data
+        run: npm run build
+
+      - name: Package standalone application and native dependencies
+        env:
+          DEPLOY_COMMIT: ${{ github.sha }}
+          RELEASE_NAME: ${{ steps.hosting.outputs.release }}
+        run: bash scripts/package-cpanel.sh "$RUNNER_TEMP/release.zip" "$RELEASE_NAME"
+
+      - name: Smoke-test the packaged server with disposable CMS data
+        run: node scripts/smoke-release.mjs "$RUNNER_TEMP/release.zip"
+
+      - name: Upload, back up, activate and verify; roll back on failure
+        env:
+          CPANEL_HOST: ${{ secrets.CPANEL_HOST }}
+          CPANEL_USERNAME: ${{ secrets.CPANEL_USERNAME }}
+          CPANEL_API_TOKEN: ${{ secrets.CPANEL_API_TOKEN }}
+        run: python3 scripts/deploy-cpanel.py deploy
+
+      - name: Remove this run's temporary cron job
+        if: always()
+        env:
+          CPANEL_HOST: ${{ secrets.CPANEL_HOST }}
+          CPANEL_USERNAME: ${{ secrets.CPANEL_USERNAME }}
+          CPANEL_API_TOKEN: ${{ secrets.CPANEL_API_TOKEN }}
+        run: python3 scripts/deploy-cpanel.py cleanup

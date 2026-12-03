@@ -143,72 +143,93 @@ Use **Awards** to edit award descriptions, add subheadings and enter one bullet 
 
 Use **Award winners** to add or update a winner's name, award, year, details and photo. The public archive groups winners by year. The CMS stores edits in `awards.json`, `award-winners.json`, and `media/` in the private data directory. The original winner graphics are bundled with the source.
 
-## Deploy through the cPanel API
+## Automatic deployment with GitHub Actions
 
-| Setting | Existing account |
+[The deployment workflow](.github/workflows/deploy.yml) runs on pushes to `main` and on **Actions → Deploy cPanel → Run workflow** (select `main`). Its concurrency group allows an active deployment to finish. New runs cannot activate simultaneously, including a runner that disconnects while the host is still working. The workflow has only `contents: read` permission, uses commit-pinned actions, and does not upload Actions artifacts or cache CMS data.
+
+### Configuration and hosting prerequisites
+
+The existing repository secrets are sufficient for authentication:
+
+| Secret | Value |
 | --- | --- |
-| cPanel URL | `https://s12.my-control-panel.com:2083/` |
-| cPanel username | `edsockcieeekeral` |
+| `CPANEL_HOST` | `https://s12.my-control-panel.com:2083` |
+| `CPANEL_USERNAME` | Existing cPanel account username |
+| `CPANEL_API_TOKEN` | Existing account's API token |
+
+Secrets are supplied only to the transport steps through the workflow environment. The client sends the authorization header to curl through stdin; it never prints the header, raw API responses, configuration files or exception tracebacks. All API and public health requests verify HTTPS certificates. Connections have a 60-second timeout; API operations allow 15 minutes. Transient reads retry four times with bounded backoff. Mutations are never blindly replayed after an uncertain response.
+
+The hosting account must permit **File Manager UAPI/API 2 and Cron API 2**, run cron every minute, have `curl` available, and allow outbound HTTPS requests to its own public website. A temporary cron entry runs a private Node worker because cPanel's file APIs cannot hold the CMS lock or complete a transaction after a runner disconnects. The workflow removes only its own cron entry afterward. No SSH secret or public deployment endpoint is needed. API 2 is used for operations without a UAPI equivalent: [file operations](https://api.docs.cpanel.net/cpanel-api-2/cpanel-api-2-modules-fileman/cpanel-api-2-functions-fileman-fileop) and [cron scheduling](https://api.docs.cpanel.net/cpanel-api-2/cpanel-api-2-modules-cron/cpanel-api-2-functions-cron-add_line).
+
+The deployment intentionally supports this existing installation:
+
+| Item | Required location |
+| --- | --- |
 | Account home | `/home2/edsockcieeekeral` |
-| Public URI | `/kerala-edsoc` |
-| Passenger config | `public_html/kerala-edsoc/.htaccess` |
-| CMS data directory | `/home2/edsockcieeekeral/.edsoc-cms-data` |
-| Private app configuration | `/home2/edsockcieeekeral/.edsoc-preview.env` |
+| Original Passenger application directory | `/home2/edsockcieeekeral/edsoc-next-stable` |
+| Node executable | `/home2/edsockcieeekeral/edsoc-node-runtime/bin/node` |
+| Shared CMS records, accounts and media | `/home2/edsockcieeekeral/.edsoc-cms-data` |
+| Private application configuration | `/home2/edsockcieeekeral/.edsoc-preview.env` |
+| Private deployment jobs and backups | `/home2/edsockcieeekeral/.edsoc-deploy` |
 
-Create an API token in **cPanel → Manage API Tokens** and use Bash on a trusted machine. Keep the shell open during the workflow. Use a unique directory name for each deployment. The token entered at the prompt stays out of the source archive and shell history.
+The worker verifies Linux x64 with glibc and **Node.js 22**, then Actions installs that exact Node patch version before `npm ci`. The Ubuntu 22.04 build includes Sharp's installed native packages and their dependencies. Before activation, the worker actually loads Sharp and encodes an image on the hosting machine; an incompatible native dependency stops deployment. If the host is not Node 22/Linux x64/glibc, update the hosting runtime and review the build target before deploying.
 
-```bash
-release=edsoc-next-v1-0
-panel=https://s12.my-control-panel.com:2083
-account=edsockcieeekeral
-account_home=/home2/edsockcieeekeral
-archive="$PWD/../${release}.zip"
+Keep `.edsoc-preview.env` owner-only (`0600`) with `CMS_USERNAME`, `CMS_PASSWORD_HASH`, `CMS_SESSION_SECRET` and the exact shared `EDSOC_DATA_DIR` above. The automation never writes this file or replaces the live data directory. A conflicting Passenger `EDSOC_DATA_DIR` causes the new launcher to refuse startup. The account needs sufficient disk quota for the staged application, a complete new backup, the retained backup, and the old application until verification succeeds. Managed paths must be real directories/files, not symlinks.
+
+### Public URL discovery and required variables when ambiguous
+
+Before building, the worker reads Passenger configuration in both historical locations, `public_html/kerala-edsoc/.htaccess` and `public_html/education-society/.htaccess`. It selects the unique mapping to `edsoc-next-stable`, checks the Node executable and startup file, and uses its `PassengerBaseURI` for `NEXT_PUBLIC_BASE_PATH`. It rechecks the routing and private configuration after the build and backup. Routing is preserved byte for byte; the workflow does not create or switch the public URL.
+
+If discovery fails, or both locations map to that application, verify the active mapping in cPanel and set these **repository Actions variables**:
+
+| Variable | Example after verification |
+| --- | --- |
+| `DEPLOY_HTACCESS` | `public_html/kerala-edsoc/.htaccess` |
+| `DEPLOY_BASE_PATH` | `/kerala-edsoc` (use `/` explicitly for a root deployment) |
+
+These are assertions, not instructions to change routing. A variable that conflicts with `PassengerBaseURI` is rejected. An omitted/inherited base URI requires an explicit `DEPLOY_BASE_PATH`; there is no silent default to either historical URL. The existing public origin remains `https://edsockc.ieeekerala.org`. If the application root/runtime has changed, deliberately update the deployment script after confirming the new mapping.
+
+### Release sequence and verification
+
+1. Inspect the host, install its Node version, run `npm ci`, the deployment tests, and the production Next.js build with the discovered public path. This repository has no separate lint/typecheck script; `next build` runs its existing build checks.
+2. Package standalone output, `.next/static`, `public`, `archive-media`, and runtime dependencies. Exclude traced `.env*` files and reject embedded CMS data. Record SHA-256 hashes for every packaged file and the deployed Git commit. Start the packaged app locally with disposable CMS records and verify the same public routes.
+3. Upload a unique archive to a `0700` job directory outside `public_html`. Check UAPI status, individual upload results, API 2 extraction results and extraction error output. Verify the full extracted manifest and native dependency on the host before proceeding.
+4. Verify the old site's health and create a private backup. The CMS snapshot takes the application's `proper-lockfile` write lock, including its heartbeat. JSON writes and media uploads use the same lock. Compare the source and copied data hashes under that lock; a changing snapshot aborts activation. For the **first deployment from the older application**, pause uploads while the snapshot runs because its upload handlers did not yet use this lock. Editors may need to retry saves during a large snapshot.
+5. Retain the original Passenger directory path: move the old directory into the private job, move the staged directory to `edsoc-next-stable`, and update `tmp/restart.txt`. The brief rename/restart interval may return a transient error.
+6. Check the homepage, Awards, Achievements, Execom, Gallery, Papers, Funding, the actual CMS sign-in form, sitemap URLs, a published CMS image/PDF, a bundled image, and `/deployment`. The marker reports the commit loaded at process startup, preventing an old Passenger process from masquerading as a new release. Requests use no login credentials and never publish dummy CMS records.
+7. If activation or health checks fail, restore the previous application at the original directory, restore routing, update `tmp/restart.txt`, check the restored site and fail the workflow. **Automatic rollback never restores the CMS snapshot or private environment file**, so edits and uploads made after the snapshot survive.
+8. Only after successful verification, retain one verified backup named `backup-YYYY-MM-DD-r-<commit>-<run>-<attempt>`. Remove superseded verified backups and completed job directories only within `.edsoc-deploy`. Unknown files, incomplete backups and interrupted jobs are left for inspection.
+
+A green workflow means both build/package checks and host verification passed. Independently check the public `/deployment` response against the workflow commit, open the listed pages and CMS sign-in, and inspect a published upload. Automated checks validate the sign-in form; use your normal browser session to confirm an authenticated editor operation if needed.
+
+### Backups and rollback
+
+Each private backup contains `application/`, `routing/` (the application and ancestor `.htaccess` files), `private.env`, `data/` (all JSON including accounts and all media), `backup-manifest.json`, and, after successful deployment, `verified.json`. Backups remain on the hosting account and contain secrets and password hashes. Download them privately with cPanel File Manager for off-host retention; they are never GitHub Actions artifacts. The commit in the backup name identifies the deployment **before which** the snapshot was taken; `application/release.json`, when present, identifies the saved application's commit.
+
+For an ordinary code rollback, revert the bad commit on `main` and push, which builds a fresh release while preserving current CMS data. For emergency recovery through cPanel Terminal/File Manager:
+
+1. Disable the workflow temporarily and remove the exact temporary cron entry for the failed job. Check `.edsoc-deploy/<release>/result.json` and `active.lock/owner.json`. Confirm the recorded worker process has exited before moving directories or clearing an interlock.
+2. Prefer the failed job's `previous/` application, if present. Otherwise select the retained backup, verify its `backup-manifest.json` hashes (the exported `verifyBackup` function in `scripts/cpanel-worker.mjs` does this), and copy `application/` to a new private staging directory.
+3. Move the current `edsoc-next-stable` aside privately, put the saved application back at that exact path, and restore the saved routing files to their original locations. **Leave `.edsoc-cms-data` and `.edsoc-preview.env` in place.** Ensure the restored app can read the existing shared data.
+4. Create/update `edsoc-next-stable/tmp/restart.txt`. Verify all public routes, sitemap, sign-in, media and the old commit marker (legacy backups may lack the marker). Only after recovery, remove the stale `.edsoc-deploy/active.lock` and re-enable deployment.
+
+Restoring CMS records is a separate, explicit disaster-recovery operation. Stop the app or pause publishing, privately back up the current data, then restore the complete `data/` snapshot together with its media. Restore `private.env` only when recovering configuration. This discards subsequent edits, so never do it as part of a routine code rollback.
+
+A lost upload/extraction response stops before activation, even if some files appeared remotely. Inspect the isolated job and rerun with a fresh Actions attempt. A runner disconnection after activation starts does not kill the host worker; read its `result.json` before rerunning. A crashed worker leaves its claim/global lock in place rather than guessing whether filesystem moves finished. An incomplete rollback retains the global interlock and requires the recovery procedure above. Do not delete an active job to make a new run proceed.
+
+### Local validation
+
+```sh
+npm ci
+node --test scripts/deployment.test.mjs
+python3 -m unittest discover -s scripts -p 'test_*.py'
+bash -n scripts/package-cpanel.sh
 NEXT_PUBLIC_BASE_PATH=/kerala-edsoc npm run build
-bash scripts/package-cpanel.sh "$archive" "$release"
-
-read -rs -p 'cPanel API token: ' edsoc_token
-printf '\n'
-cpanel_api() {
-  printf 'header = "Authorization: cpanel %s:%s"\n' "$account" "$edsoc_token" |
-    curl --config - --fail-with-body --silent --show-error \
-      --connect-timeout 60 --max-time 180 "$@"
-}
-
-cpanel_api "$panel/execute/Variables/get_user_information"
-cpanel_api "$panel/execute/Fileman/upload_files" \
-  --form "dir=$account_home" --form "file-1=@$archive"
-
-fileop() {
-  cpanel_api --get "$panel/json-api/cpanel" \
-    --data-urlencode "cpanel_jsonapi_user=$account" \
-    --data 'cpanel_jsonapi_apiversion=2' \
-    --data 'cpanel_jsonapi_module=Fileman' \
-    --data 'cpanel_jsonapi_func=fileop' \
-    --data 'doubledecode=0' "$@"
-}
-
-fileop --data 'op=extract' \
-  --data-urlencode "sourcefiles=$account_home/${release}.zip" \
-  --data-urlencode "destfiles=$account_home/tmp"
-fileop --data 'op=move' \
-  --data-urlencode "sourcefiles=$account_home/tmp/$release" \
-  --data-urlencode "destfiles=$account_home/$release"
-cpanel_api --get "$panel/execute/Fileman/list_files" \
-  --data-urlencode "dir=$account_home/$release" --data 'show_hidden=1'
+bash scripts/package-cpanel.sh /tmp/edsoc-test.zip edsoc-test
+node scripts/smoke-release.mjs /tmp/edsoc-test.zip
 ```
 
-Check the JSON response after each call. A successful HTTP status alone is insufficient. UAPI reports status in `status` and API 2 file operations report it in `cpanelresult.data[].result`. For extraction, also check the output for errors and confirm that the new folder contains `app.js`, `server.mjs`, `.next`, `public` and `node_modules`.
-
-Download or copy the current `public_html/kerala-edsoc/.htaccess` privately. Edit only the `PassengerAppRoot` line to point to the newly verified application directory. Leave the base URI, runtime path and other directives in place. Upload the edited file using the API or File Manager. For example, with the edited file saved locally as `./routing.htaccess`:
-
-```bash
-cpanel_api "$panel/execute/Fileman/upload_files" \
-  --form "dir=$account_home/public_html/kerala-edsoc" \
-  --form 'overwrite=1' --form 'file-1=@./routing.htaccess;filename=.htaccess'
-unset edsoc_token
-```
-
-Check the new public pages, CMS sign-in and authenticated editors, winner and gallery photos, and the sitemap. If a check fails, restore the previous `.htaccess` and keep serving the previous release until the issue is resolved. Keep the same private data directory during routine releases. If the host still serves the old process after a routing change, restore the original routing, rename the old app directory to a rollback name, move the staged release into that original path, and update its `tmp/restart.txt` marker. On this host, that path is `/home2/edsockcieeekeral/edsoc-next-stable`. If checks fail, move the previous release back and update the restart marker again. Retire the rollback folder only after you have checked the new build and its backup.
+Use the actual verified base path when building a deployable release. Unit tests cover successful activation, failed extraction/API results, uncertain responses, failed health checks, rollback, the CMS lock, preservation of later edits/media/accounts, path guards and bounded reads. The smoke test starts the packaged server with a disposable private data directory and synthetic local sign-in configuration; it never accesses production CMS data. Keep production credentials out of shell arguments and source. Loading local credentials does not authorize bypassing host preflight checks.
 
 ## Move or restore the cPanel backup
 
@@ -220,4 +241,4 @@ The server backup `edsoc-backup-2026-11-17-v1.0.tar.gz` contains the application
 4. Put the app release outside the document root. Update `EDSOC_DATA_DIR` in the private environment file, and set its permissions to `0600`. Update the Passenger app root and Node executable paths for the new account. If the host or base path changes, review `lib/seo.js`, rebuild with the desired `NEXT_PUBLIC_BASE_PATH` and update Passenger’s base URI.
 5. Verify the public pages, sign-in, editor access, a saved record and several image and PDF links. Resume editing only after verification. Keep the old host available until the move has been tested and DNS points to the intended server.
 
-An app-code rollback changes Passenger’s release path. Restore a CMS data snapshot only when you need to recover the records themselves, because edits made after that snapshot will be lost.
+An app-code rollback restores application files at Passenger’s original release path. Restore a CMS data snapshot only when you need to recover the records themselves, because edits made after that snapshot will be lost.
