@@ -85,6 +85,224 @@ class Responses(unittest.TestCase):
         with self.assertRaises(deploy.DeploymentError):
             deploy.CPanel()
 
+# The transport is replaced with cPanel-shaped responses backed by a temporary
+# filesystem. Activation, journaling, backup and rollback run unmodified.
+import shutil
+import tempfile
+
+
+class FilesystemPanel(deploy.CPanel):
+    def __init__(self):
+        self.operations = []
+        self.fail_copy = None
+        self.uncertain_rename = False
+
+    def call(self, module, operation, params=None, **options):
+        p = params or {}
+        self.operations.append((operation, dict(p)))
+        if operation == 'list_files':
+            rows = []
+            for file in Path(p['dir']).iterdir():
+                stat = file.lstat()
+                rows.append({'file': file.name, 'type': 'link' if file.is_symlink() else 'dir' if file.is_dir() else 'file',
+                             'size': stat.st_size, 'mtime': stat.st_mtime_ns, 'mode': stat.st_mode})
+            return rows
+        if operation == 'get_file_content':
+            return {'content': (Path(p['dir']) / p['file']).read_text()}
+        if operation == 'save_file_content':
+            (Path(p['dir']) / p['file']).write_text(p['content'])
+            return {}
+        if operation == 'mkdir':
+            Path(p['path'], p['name']).mkdir(mode=int(p['permissions'], 8))
+            return [{}]
+        if operation == 'delete_file':
+            target = Path(p['path'])
+            shutil.rmtree(target) if target.is_dir() else target.unlink()
+            return {}
+        if operation == 'search':
+            rows = []
+            for file in Path(p['dir']).rglob('*'):
+                stat = file.lstat()
+                rows.append({'file': str(file), 'type': 'link' if file.is_symlink() else 'dir' if file.is_dir() else 'file',
+                             'size': stat.st_size, 'mtime': stat.st_mtime_ns, 'mode': stat.st_mode})
+            return rows
+        if operation == 'fileop':
+            source, destination = Path(p['sourcefiles']), Path(p['destfiles'])
+            if p['op'] == 'copy':
+                if str(source) == self.fail_copy:
+                    raise deploy.DeploymentError('Mocked copy failure')
+                shutil.copytree(source, destination) if source.is_dir() else shutil.copy2(source, destination)
+            elif p['op'] == 'rename':
+                source.rename(destination)
+                if self.uncertain_rename:
+                    self.uncertain_rename = False
+                    raise deploy.Uncertain('Lost response after completed rename')
+            else:
+                raise AssertionError('Unexpected file operation')
+            return deploy.api_result(api2([{'result': 1, 'src': str(source), 'dest': str(destination)}]), True, 'fileop')
+        raise AssertionError('Unexpected API operation: ' + operation)
+
+
+class Transaction(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix='edsoc-api-test-')
+        self.addCleanup(self.temporary.cleanup)
+        home = self.temporary.name
+        values = {'HOME': home, 'ROOT': home + '/.edsoc-deploy', 'APP': home + '/edsoc-next-stable',
+                  'DATA': home + '/.edsoc-cms-data', 'CONFIG': home + '/.edsoc-preview.env',
+                  'NODE': home + '/edsoc-node-runtime/bin/node', 'LOCK': home + '/.edsoc-deploy/active.lock'}
+        for key, value in values.items():
+            patcher = patch.object(deploy, key, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = patch.dict(os.environ, {'RUNNER_TEMP': home})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.commit, self.old_commit = 'a' * 40, 'b' * 40
+        release = 'r-' + self.commit + '-1-1'
+        self.job = deploy.ROOT + '/' + release
+        self.stage = self.job + '/' + release
+        self.route = home + '/public_html/kerala-edsoc/.htaccess'
+        for directory in [deploy.APP + '/.next', deploy.DATA + '/media', self.stage + '/.next', str(Path(self.route).parent)]:
+            Path(directory).mkdir(parents=True)
+        self.routing = 'PassengerAppRoot ' + deploy.APP + '\nPassengerBaseURI /kerala-edsoc\nPassengerNodejs ' + deploy.NODE + '\nPassengerStartupFile app.js\n'
+        Path(self.route).write_text(self.routing)
+        Path(deploy.CONFIG).write_text('EDSOC_DATA_DIR=' + deploy.DATA + '\nCMS_SESSION_SECRET=private-test-value\n')
+        Path(deploy.CONFIG).chmod(0o600)
+        Path(deploy.DATA, 'published.json').write_text('{"title":"before"}')
+        Path(deploy.DATA, 'accounts.json').write_text('[{"email":"local@example.invalid"}]')
+        Path(deploy.DATA, 'media', 'original.webp').write_bytes(b'original media')
+        for directory, build, commit in [(deploy.APP, 'old', self.old_commit), (self.stage, 'new', self.commit)]:
+            Path(directory, '.next', 'BUILD_ID').write_text(build)
+            Path(directory, 'app.js').write_text(build + ' code')
+            Path(directory, 'release.json').write_text(json.dumps({'commit': commit}))
+        self.api = FilesystemPanel()
+        self.state = {'method': 'file-api-v1', 'release': release, 'commit': self.commit, 'directory': self.job,
+                      'backup': deploy.ROOT + '/backup-2026-12-03-' + release,
+                      'mapping': deploy.inspect(self.api), 'phase': 'staged'}
+        self.calls = []
+
+    def healthy(self, base, commit=None):
+        self.calls.append(commit)
+        self.assertEqual(base, '/kerala-edsoc')
+        if commit:
+            self.assertEqual(json.loads(Path(deploy.APP, 'release.json').read_text())['commit'], commit)
+        self.assertEqual(Path(self.route).read_text(), self.routing)
+
+    def maintenance(self, url):
+        self.assertIn('RewriteRule ^ - [R=503,L]', Path(self.route).read_text())
+        return '503'
+
+    def test_successful_deployment_keeps_one_backup_and_preserves_cms_and_environment(self):
+        before = deploy.fingerprint(self.api, deploy.DATA)
+        config = Path(deploy.CONFIG).read_text()
+        deploy.activate(self.api, self.state, self.healthy, self.maintenance)
+        self.assertEqual(self.state['phase'], 'complete')
+        self.assertEqual(Path(deploy.APP, 'app.js').read_text(), 'new code')
+        self.assertEqual(deploy.fingerprint(self.api, deploy.DATA), before)
+        self.assertEqual(Path(deploy.CONFIG).read_text(), config)
+        self.assertTrue(Path(self.state['backup'], 'verified.json').exists())
+        self.assertTrue(Path(self.state['backup'], 'data', 'accounts.json').exists())
+        self.assertEqual(Path(self.state['backup']).stat().st_mode & 0o777, 0o700)
+        self.assertFalse(Path(self.job, 'previous').exists())
+        self.assertFalse(Path(deploy.LOCK).exists())
+
+    def test_failed_health_restores_app_and_routing_but_retains_new_records_and_uploads(self):
+        def health(base, commit=None):
+            if commit == self.commit:
+                Path(deploy.DATA, 'published.json').write_text('{"title":"edited after backup"}')
+                Path(deploy.DATA, 'media', 'new.webp').write_bytes(b'new upload')
+                raise deploy.DeploymentError('Mocked health failure')
+            self.healthy(base, commit)
+        with self.assertRaisesRegex(deploy.DeploymentError, 'original application and routing restored'):
+            deploy.activate(self.api, self.state, health, self.maintenance)
+        self.assertEqual(Path(deploy.APP, 'app.js').read_text(), 'old code')
+        self.assertEqual(Path(self.route).read_text(), self.routing)
+        self.assertEqual(Path(deploy.DATA, 'published.json').read_text(), '{"title":"edited after backup"}')
+        self.assertTrue(Path(deploy.DATA, 'media', 'new.webp').exists())
+        self.assertEqual(Path(self.state['backup'], 'data', 'published.json').read_text(), '{"title":"before"}')
+        self.assertFalse(Path(deploy.LOCK).exists())
+
+    def test_failed_backup_restores_routing_without_activation(self):
+        self.api.fail_copy = deploy.DATA
+        with self.assertRaises(deploy.DeploymentError):
+            deploy.activate(self.api, self.state, self.healthy, self.maintenance)
+        self.assertEqual(Path(deploy.APP, 'app.js').read_text(), 'old code')
+        self.assertEqual(Path(self.route).read_text(), self.routing)
+        self.assertFalse(any(operation == 'fileop' and params.get('op') == 'rename' for operation, params in self.api.operations))
+
+    def test_maintenance_must_be_enforced_before_snapshot(self):
+        with self.assertRaises(deploy.DeploymentError):
+            deploy.activate(self.api, self.state, self.healthy, lambda _: '200')
+        self.assertEqual(Path(self.route).read_text(), self.routing)
+        self.assertFalse(Path(self.state['backup'], 'data').exists())
+
+    def test_uncertain_rename_is_reconciled_without_repeating_mutation(self):
+        self.api.uncertain_rename = True
+        deploy.activate(self.api, self.state, self.healthy, self.maintenance)
+        moves = [params for operation, params in self.api.operations if operation == 'fileop' and params.get('op') == 'rename']
+        self.assertEqual(len(moves), 2)
+        self.assertEqual(self.state['phase'], 'complete')
+
+    def test_snapshot_rejects_a_change_during_copy(self):
+        original = self.api.fileop
+        def copy(operation, source, destination):
+            original(operation, source, destination)
+            if operation == 'copy' and source == deploy.DATA:
+                Path(deploy.DATA, 'published.json').write_text('{"title":"concurrent change"}')
+        self.api.fileop = copy
+        with self.assertRaises(deploy.DeploymentError):
+            deploy.activate(self.api, self.state, self.healthy, self.maintenance)
+        self.assertEqual(Path(deploy.APP, 'app.js').read_text(), 'old code')
+        self.assertEqual(Path(self.route).read_text(), self.routing)
+        self.assertIn('concurrent change', Path(deploy.DATA, 'published.json').read_text())
+
+    def test_existing_interlock_is_never_stolen(self):
+        Path(deploy.LOCK).mkdir()
+        Path(deploy.LOCK, 'owner.json').write_text('{"release":"another-run"}')
+        with self.assertRaises(deploy.DeploymentError):
+            deploy.activate(self.api, self.state, self.healthy, self.maintenance)
+        self.assertEqual(Path(deploy.LOCK, 'owner.json').read_text(), '{"release":"another-run"}')
+        self.assertEqual(Path(self.route).read_text(), self.routing)
+
+    def test_cms_lock_must_drain_before_copy(self):
+        Path(deploy.DATA + '.lock').mkdir()
+        with patch.object(deploy.time, 'sleep'), self.assertRaises(deploy.DeploymentError):
+            deploy.activate(self.api, self.state, self.healthy, self.maintenance)
+        self.assertFalse(Path(self.state['backup'], 'data').exists())
+        self.assertTrue(Path(deploy.DATA + '.lock').exists())
+        self.assertEqual(Path(self.route).read_text(), self.routing)
+
+    def test_explicit_base_path_cannot_change_the_configured_public_url(self):
+        with self.assertRaisesRegex(deploy.DeploymentError, 'conflicts'):
+            deploy.inspect(self.api, '/education-society', 'public_html/kerala-edsoc/.htaccess')
+        self.assertEqual(Path(self.route).read_text(), self.routing)
+
+    def test_failed_rollback_keeps_interlock_for_manual_recovery(self):
+        def health(base, commit=None):
+            if commit == self.commit or Path(self.job, 'failed').exists():
+                raise deploy.DeploymentError('Mocked unhealthy application')
+            self.healthy(base, commit)
+        with self.assertRaisesRegex(deploy.DeploymentError, 'automatic recovery could not finish'):
+            deploy.activate(self.api, self.state, health, self.maintenance)
+        self.assertTrue(Path(deploy.LOCK).exists())
+        self.assertEqual(Path(deploy.APP, 'app.js').read_text(), 'old code')
+
+    def test_cleanup_is_confined_to_verified_owned_backups(self):
+        other = Path(deploy.ROOT, 'unrelated')
+        other.mkdir()
+        old = Path(deploy.ROOT, 'backup-2026-01-01-r-' + 'c' * 40 + '-1-1')
+        old.mkdir()
+        (old / 'verified.json').write_text('{"method":"file-api-v1"}')
+        deploy.activate(self.api, self.state, self.healthy, self.maintenance)
+        self.assertTrue(other.exists())
+        self.assertFalse(old.exists())
+        self.assertTrue(Path(self.state['backup']).exists())
+        with self.assertRaises(deploy.DeploymentError):
+            self.api.delete(deploy.DATA)
+        with self.assertRaises(deploy.DeploymentError):
+            self.api.delete(deploy.ROOT + '/../.edsoc-cms-data')
+
 
 if __name__ == '__main__':
     unittest.main()

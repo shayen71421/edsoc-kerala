@@ -34,7 +34,7 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: ${{ steps.hosting.outputs.node_version }}
+          node-version: '22'
 
       - run: npm ci
       - name: Deployment failure and CMS preservation tests
@@ -66,10 +66,10 @@ jobs:
           CPANEL_API_TOKEN: ${{ secrets.CPANEL_API_TOKEN }}
         run: python3 scripts/deploy-cpanel.py deploy
 
-      - name: Remove this run's temporary cron job
+      - name: Recover an interrupted deployment if necessary
         if: always()
         env:
           CPANEL_HOST: ${{ secrets.CPANEL_HOST }}
           CPANEL_USERNAME: ${{ secrets.CPANEL_USERNAME }}
           CPANEL_API_TOKEN: ${{ secrets.CPANEL_API_TOKEN }}
-        run: python3 scripts/deploy-cpanel.py cleanup
+        run: python3 scripts/deploy-cpanel.py recover

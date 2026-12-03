@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""cPanel transport for the private, host-side deployment transaction.
+"""Deploy with cPanel file APIs only. No cron, SSH or public execution endpoint.
 
-Only reads are retried. An uncertain mutation is reconciled, never replayed.
-The worker owns activation/rollback and survives a lost runner connection.
+Reads retry; uncertain mutations are reconciled before any further operation.
+A private journal and interlock make interrupted activation recoverable.
 """
 import argparse
+import concurrent.futures
+import signal
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -21,6 +24,12 @@ import zipfile
 HOME = '/home2/edsockcieeekeral'
 ROOT = HOME + '/.edsoc-deploy'
 NODE = HOME + '/edsoc-node-runtime/bin/node'
+APP = HOME + '/edsoc-next-stable'
+DATA = HOME + '/.edsoc-cms-data'
+CONFIG = HOME + '/.edsoc-preview.env'
+LOCK = ROOT + '/active.lock'
+ORIGIN = 'https://edsockc.ieeekerala.org'
+BACKUP = re.compile(r'backup-\d{4}-\d{2}-\d{2}-r-[a-f0-9]{40}-[0-9]+-[0-9]+\Z')
 RELEASE = re.compile(r'r-[a-f0-9]{40}-[0-9]+-[0-9]+\Z')
 
 
@@ -43,12 +52,12 @@ def api_result(response, api2=False, operation=''):
         require(result.get('event', {}).get('result') in (1, '1') and not result.get('error'), 'cPanel API operation failed')
         data = result.get('data')
         require(isinstance(data, list), 'Invalid cPanel API response')
-        if operation in ('fileop', 'add_line', 'remove_line'):
+        if operation == 'fileop':
             require(bool(data), 'cPanel returned no operation results')
         for row in data:
             require(not row.get('err') and not row.get('error'), 'cPanel per-file operation failed')
-            if operation == 'mkdir':
-                require(not row.get('reason'), 'cPanel directory creation failed')
+            if operation in ('mkdir', 'search'):
+                require(not row.get('reason'), 'cPanel filesystem operation failed')
             for key in ('status', 'result'):
                 if key in row:
                     require(row[key] in (1, '1'), 'cPanel per-file operation failed')
@@ -87,6 +96,7 @@ class CPanel:
                           cpanel_jsonapi_module=module, cpanel_jsonapi_func=operation)
         command = ['curl', '--silent', '--fail', '--proto', '=https', '--connect-timeout', '60',
                    '--max-time', '180' if read else '900', '--config', '-']
+        body = None
         if upload:
             command += ['--form-string', 'dir=' + params['dir'], '--form-string', 'overwrite=0',
                         '--form', 'file-1=@' + str(upload) + ';filename=' + params['filename']]
@@ -95,10 +105,12 @@ class CPanel:
             if read:
                 endpoint += '?' + urlencode(params)
             else:
-                command += ['--data', urlencode(params)]
+                body = urlencode(params)
         command += [self.host + endpoint]
         # Authorization travels on stdin, never argv, logs, source or artifacts.
         config = 'header = ' + json.dumps('Authorization: cpanel ' + self.username + ':' + self.token) + '\n'
+        if body is not None:
+            config += 'data = ' + json.dumps(body) + '\n'
         environment = {k: v for k, v in os.environ.items() if not k.startswith('CPANEL_')}
         for attempt in range(4 if read else 1):
             try:
@@ -127,36 +139,44 @@ class CPanel:
         require(isinstance(data, dict) and isinstance(data.get('content'), str), 'Invalid file response')
         return data['content']
 
-    def mkdir(self, parent, name):
-        require(parent == HOME or parent == ROOT, 'Invalid private directory')
-        require(name == '.edsoc-deploy' or RELEASE.fullmatch(name), 'Invalid directory name')
-        if name in self.listing(parent):
-            require(name == '.edsoc-deploy', 'Release directory already exists; use a fresh run attempt')
+    def exists(self, target):
+        return Path(target).name in self.listing(str(Path(target).parent))
+
+    def mkdir(self, parent, name, *, existing=False):
+        target = parent + '/' + name
+        managed(target)
+        if self.exists(target):
+            require(existing, 'Private directory already exists; inspect the previous run')
+            require(self.listing(parent)[name].get('type') == 'dir', 'Managed directory is not a directory')
             return
         try:
             self.call('Fileman', 'mkdir', {'path': parent, 'name': name, 'permissions': '0700'}, api2=True)
         except Uncertain:
-            require(name in self.listing(parent), 'Directory creation uncertain; no mutation retried')
+            self.listing(parent)
+            raise DeploymentError('Directory creation uncertain; no retry') from None
+
+    def write(self, target, content, *, routing=False):
+        if routing:
+            require(re.fullmatch(re.escape(HOME) + r'/public_html/(?:[A-Za-z0-9_-]+/)?\.htaccess', target), 'Invalid routing write')
+        else:
+            require(target == APP + '/tmp/restart.txt' or target.startswith(ROOT + '/'), 'Invalid write destination')
+        safe_path(target)
+        params = {'dir': str(Path(target).parent), 'file': Path(target).name, 'content': content}
+        try:
+            self.call('Fileman', 'save_file_content', params)
+        except Uncertain:
+            require(self.content(params['dir'], params['file']) == content, 'Write uncertain; contents differ, no retry')
+        require(self.content(params['dir'], params['file']) == content, 'Written file verification failed')
 
     def upload(self, local, directory, name):
-        require(directory.startswith(ROOT + '/') and RELEASE.fullmatch(directory[len(ROOT) + 1:]), 'Invalid upload directory')
-        require(name in ('worker.mjs', 'request.json', 'activate.json', 'release.zip'), 'Invalid upload filename')
+        managed(directory)
+        require(re.fullmatch(r'[A-Za-z0-9_.-]+', name) and name not in ('.', '..'), 'Invalid upload filename')
         require(name not in self.listing(directory), 'Upload destination already exists')
         try:
             self.call('Fileman', 'upload_files', {'dir': directory, 'filename': name}, upload=local)
         except Uncertain:
-            # Small control files can be compared exactly. Archives are never
-            # retried/accepted on size alone: stop for a fresh isolated release.
-            present = name in self.listing(directory)
-            if name != 'release.zip' and present and self.content(directory, name) == Path(local).read_text():
-                return
+            self.listing(directory)
             raise DeploymentError('Upload uncertain; reconciled directory, no upload retried') from None
-
-    def upload_json(self, value, directory, name):
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.json') as file:
-            json.dump(value, file)
-            file.flush()
-            self.upload(file.name, directory, name)
 
     def extract(self, directory, release):
         require(directory == ROOT + '/' + release and RELEASE.fullmatch(release), 'Invalid extraction destination')
@@ -165,37 +185,133 @@ class CPanel:
             self.call('Fileman', 'fileop', {'op': 'extract', 'sourcefiles': directory + '/release.zip',
                       'destfiles': directory, 'doubledecode': 0}, api2=True)
         except Uncertain:
-            self.listing(directory)  # Reconcile, but a listing cannot prove extraction finished.
+            self.listing(directory)
             raise DeploymentError('Extraction uncertain; no activation and no extraction retry') from None
         required = {'app.js', 'server.mjs', '.next', 'public', 'archive-media', 'node_modules', 'release-manifest.json'}
         require(required <= self.listing(directory + '/' + release).keys(), 'Extracted files missing')
 
-    def cron(self):
-        return self.call('Cron', 'listcron', api2=True, read=True)
-
-    def start(self, command):
-        require(not any(row.get('command') == command for row in self.cron()), 'Deployment cron already exists')
+    def fileop(self, operation, source, destination):
+        safe_path(source)
+        safe_path(destination)
+        require(operation in ('copy', 'rename'), 'Unsupported operation')
+        if operation == 'copy':
+            managed(destination)
+        else:
+            require(source == APP or source.startswith(ROOT + '/'), 'Invalid move source')
+            require(destination == APP or destination.startswith(ROOT + '/'), 'Invalid move destination')
+        require(self.exists(source) and not self.exists(destination), 'Source or destination changed before file operation')
         try:
-            self.call('Cron', 'add_line', dict(command=command, minute='*', hour='*', day='*', month='*', weekday='*'), api2=True)
+            self.call('Fileman', 'fileop', {'op': operation, 'sourcefiles': source,
+                      'destfiles': destination, 'doubledecode': 0}, api2=True)
         except Uncertain:
-            require(sum(row.get('command') == command for row in self.cron()) == 1, 'Cron scheduling uncertain; no retry')
+            # A completed rename is unambiguous. A partial copy is not.
+            if operation != 'rename' or self.exists(source) or not self.exists(destination):
+                raise DeploymentError('File operation uncertain; reconciled paths, no retry') from None
+        require(self.exists(destination), 'File operation destination missing')
+        if operation == 'rename':
+            require(not self.exists(source), 'Rename source still exists')
 
-    def stop(self, command):
-        matches = [row for row in self.cron() if row.get('command') == command]
-        require(len(matches) <= 1, 'Ambiguous cron cleanup')
-        if matches:
-            try:
-                self.call('Cron', 'remove_line', {'line': matches[0]['count']}, api2=True)
-            except Uncertain:
-                require(not any(row.get('command') == command for row in self.cron()), 'Cron removal uncertain; no retry')
+    def delete(self, target):
+        managed(target)
+        require(target != ROOT, 'Refusing to delete deployment root')
+        if not self.exists(target):
+            return
+        try:
+            self.call('Fileman', 'delete_file', {'path': target})
+        except Uncertain:
+            require(not self.exists(target), 'Deletion uncertain; path still exists, no retry')
+        require(not self.exists(target), 'Deleted path still exists')
 
-    def wait(self, directory, name, timeout):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if name in self.listing(directory):
-                return json.loads(self.content(directory, name))
-            time.sleep(10)
-        raise DeploymentError('Host worker timed out; inspect private job state before another deployment')
+    def tree(self, directory):
+        safe_path(directory)
+        rows = self.call('Fileman', 'search', {'dir': directory, 'recursive': 1,
+                         'attributes': 'size|type|mode|mtime', 'mimeinfo': 0}, api2=True, read=True)
+        result = {}
+        for row in rows:
+            file = row.get('file', '')
+            require(file == directory or file.startswith(directory + '/'), 'Inventory escaped the requested directory')
+            require(row.get('type') in ('file', 'dir'), 'Symlink or special file in managed tree')
+            if row['type'] == 'file':
+                result[file[len(directory) + 1:]] = {'size': int(row.get('size') or 0), 'mtime': int(row.get('mtime') or 0)}
+        return result
+
+
+def safe_path(target):
+    require(isinstance(target, str) and target.startswith(HOME + '/') and str(Path(target)) == target
+            and all(part not in ('.', '..') for part in target.split('/'))
+            and re.fullmatch(r'[A-Za-z0-9_./-]+', target), 'Unsafe filesystem path')
+
+
+def managed(target):
+    safe_path(target)
+    require(target == ROOT or target.startswith(ROOT + '/'), 'Path outside private deployment directory')
+
+
+def validate_state(state):
+    release = state.get('release', '')
+    require(state.get('method') == 'file-api-v1' and RELEASE.fullmatch(release), 'Invalid deployment journal')
+    require(state.get('commit') == release[2:42] and state.get('directory') == ROOT + '/' + release, 'Invalid deployment identity')
+    backup = state.get('backup', '')
+    require(Path(backup).parent == Path(ROOT) and BACKUP.fullmatch(Path(backup).name)
+            and backup.endswith('-' + release), 'Invalid backup path')
+    mapping = state.get('mapping', {})
+    route = mapping.get('htaccess', '')
+    require(re.fullmatch(r'public_html/[A-Za-z0-9_-]+/\.htaccess', route), 'Invalid journal routing path')
+    require(route in mapping.get('routing', {}) and set(mapping['routing']) <= {route, 'public_html/.htaccess'}, 'Invalid routing backup map')
+    require(state.get('phase') in ('prepared', 'staged', 'locked', 'maintenance', 'backed-up', 'activating', 'verified', 'complete', 'rolled-back'), 'Invalid deployment phase')
+
+
+def digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def inspect(api, base_override='', route_override=''):
+    home_entries = api.listing(HOME)
+    for name in [Path(APP).name, Path(DATA).name]:
+        require(home_entries.get(name, {}).get('type') == 'dir', 'Application or shared data directory missing or symlinked')
+    require(home_entries.get(Path(CONFIG).name, {}).get('type') == 'file', 'Private environment file missing or symlinked')
+    config_mode = int(home_entries[Path(CONFIG).name]['mode'])
+    require(config_mode & 0o077 == 0, 'Private environment file must be owner-only')
+    configuration = api.content(HOME, Path(CONFIG).name)
+    data_setting = re.findall(r'^\s*EDSOC_DATA_DIR\s*=\s*([^\r\n]+)', configuration, re.M)
+    require(len(data_setting) == 1 and data_setting[0].strip().strip('\"\'') == DATA,
+            'Private environment must reference the existing shared CMS directory')
+    public = api.listing(HOME + '/public_html')
+    candidates = [route_override] if route_override else ['public_html/kerala-edsoc/.htaccess', 'public_html/education-society/.htaccess']
+    found = []
+    for relative in candidates:
+        require(re.fullmatch(r'public_html/[A-Za-z0-9_-]+/\.htaccess', relative), 'Invalid DEPLOY_HTACCESS')
+        folder = relative.split('/')[1]
+        if folder not in public:
+            continue
+        require(public[folder].get('type') == 'dir', 'Routing directory must not be a symlink')
+        directory = HOME + '/public_html/' + folder
+        entry = api.listing(directory).get('.htaccess')
+        if not entry:
+            continue
+        require(entry.get('type') == 'file', 'Routing must be a regular file')
+        text = api.content(directory, '.htaccess')
+        def directive(name):
+            matches = re.findall(r'^\s*' + name + r'\s+(?:"([^"\r\n]+)"|([^\s#]+))\s*(?:#.*)?$', text, re.M | re.I)
+            require(len(matches) <= 1, 'Ambiguous Passenger mapping')
+            return (matches[0][0] or matches[0][1]) if matches else None
+        if directive('PassengerAppRoot') != APP:
+            continue
+        require(directive('PassengerNodejs') == NODE and directive('PassengerStartupFile') in (None, 'app.js'), 'Unexpected Passenger runtime or startup file')
+        base = directive('PassengerBaseURI')
+        require(not base or not base_override or base == base_override, 'DEPLOY_BASE_PATH conflicts with Passenger')
+        base = base or base_override
+        require(base and re.fullmatch(r'/(?:[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*)?', base), 'Set DEPLOY_BASE_PATH explicitly after verifying the public URL')
+        routing = {relative: digest(text)}
+        if '.htaccess' in public:
+            require(public['.htaccess'].get('type') == 'file', 'Ancestor routing must be a regular file')
+            routing['public_html/.htaccess'] = digest(api.content(HOME + '/public_html', '.htaccess'))
+        found.append({'basePath': '' if base == '/' else base, 'htaccess': relative, 'routing': routing})
+    require(len(found) == 1, 'Set DEPLOY_HTACCESS and DEPLOY_BASE_PATH: the active mapping is missing or ambiguous')
+    found[0]['oldBuild'] = api.content(APP + '/.next', 'BUILD_ID').strip()
+    found[0]['oldCommit'] = json.loads(api.content(APP, 'release.json'))['commit'] if api.exists(APP + '/release.json') else None
+    found[0]['configHash'] = digest(configuration)
+    return found[0]
 
 
 def state_path():
@@ -204,39 +320,35 @@ def state_path():
     return Path(directory) / 'edsoc-deployment.json'
 
 
-def save_state(state):
+def local_state(state):
     file = state_path()
     file.write_text(json.dumps(state))
     file.chmod(0o600)
 
 
+def record(api, state, phase):
+    state['phase'] = phase
+    local_state(state)
+    api.write(state['directory'] + '/state.json', json.dumps(state))
+    print('Deployment phase: ' + phase, flush=True)
+
+
 def prepare(api):
     commit = os.environ.get('GITHUB_SHA', '')
     release = 'r-' + commit + '-' + os.environ.get('GITHUB_RUN_ID', '') + '-' + os.environ.get('GITHUB_RUN_ATTEMPT', '')
-    require(RELEASE.fullmatch(release), 'Invalid GitHub release identity')
-    request = {'release': release, 'commit': commit, 'basePath': os.environ.get('DEPLOY_BASE_PATH', ''),
-               'htaccess': os.environ.get('DEPLOY_HTACCESS', ''), 'expires': int((time.time() + 7200) * 1000)}
+    require(RELEASE.fullmatch(release), 'Invalid release identity')
     api.call('Variables', 'get_user_information', read=True)
-    print('cPanel authentication verified; preparing private inspection job.', flush=True)
-    api.mkdir(HOME, '.edsoc-deploy')
+    mapping = inspect(api, os.environ.get('DEPLOY_BASE_PATH', ''), os.environ.get('DEPLOY_HTACCESS', ''))
+    api.mkdir(HOME, '.edsoc-deploy', existing=True)
+    require(not api.exists(LOCK), 'A deployment interlock exists; recover the previous run first')
     api.mkdir(ROOT, release)
-    directory = ROOT + '/' + release
-    command = NODE + ' ' + directory + '/worker.mjs ' + directory + ' >/dev/null 2>&1'
-    save_state({'request': request, 'directory': directory, 'command': command})
-    api.upload(Path(__file__).with_name('cpanel-worker.mjs'), directory, 'worker.mjs')
-    api.upload_json(request, directory, 'request.json')
-    api.start(command)
-    print('Private inspection worker scheduled; waiting for hosting validation.', flush=True)
-    inspection = api.wait(directory, 'inspection.json', 240)
-    require(inspection.get('status') == 'ready', 'Hosting inspection failed; verify mapping, Node 22, private configuration and cron access. Set DEPLOY_HTACCESS and DEPLOY_BASE_PATH if ambiguous.')
-    request['inspection'] = inspection
-    save_state({'request': request, 'directory': directory, 'command': command})
-    base = inspection['basePath']
-    require(base == '' or re.fullmatch(r'/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*', base), 'Invalid discovered public path')
-    require(re.fullmatch(r'22\.\d+\.\d+', inspection['nodeVersion']), 'Invalid hosting Node version')
+    state = {'method': 'file-api-v1', 'release': release, 'commit': commit, 'directory': ROOT + '/' + release,
+             'backup': ROOT + '/backup-' + datetime.now(timezone.utc).strftime('%Y-%m-%d') + '-' + release,
+             'mapping': mapping}
+    record(api, state, 'prepared')
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-        output.write('base_path=' + base + '\nnode_version=' + inspection['nodeVersion'] + '\nrelease=' + release + '\n')
-    print('Passenger mapping and Node runtime verified before build.')
+        output.write('base_path=' + mapping['basePath'] + '\nrelease=' + release + '\n')
+    print('Passenger mapping verified through cPanel; no cron required.', flush=True)
 
 
 def validate_archive(file, release, commit, base):
@@ -252,52 +364,249 @@ def validate_archive(file, release, commit, base):
         files = {name[len(release) + 1:]: hashlib.sha256(archive.read(name)).hexdigest()
                  for name in names if not name.endswith('/') and name != release + '/release-manifest.json'}
         require(files == manifest['files'], 'Archive integrity failed')
+        require(manifest['platform'] == 'linux' and manifest['arch'] == 'x64' and manifest['nodeVersion'].startswith('22.'), 'Build must target Node 22 on Linux x64')
+        return manifest
+
+
+def validate_stage(api, state, manifest):
+    stage = state['directory'] + '/' + state['release']
+    require(json.loads(api.content(stage, 'release-manifest.json')) == manifest, 'Staged manifest differs from uploaded build')
+    tree = api.tree(stage)
+    tree.pop('release-manifest.json', None)
+    require({key: value['size'] for key, value in tree.items()} == manifest['sizes'], 'Staged files are missing or truncated')
+    for name in ['app.js', 'server.mjs', 'package.json', '.next/BUILD_ID', '.next/required-server-files.json', 'release.json']:
+        require(name in manifest['files'], 'Required release file missing')
+        text = api.content(stage + '/' + str(Path(name).parent), Path(name).name) if '/' in name else api.content(stage, name)
+        require(digest(text) == manifest['files'][name], 'Required staged file checksum mismatch')
+    for directory in ['public/', 'archive-media/', '.next/static/', 'node_modules/@img/sharp-linux-x64/', 'node_modules/@img/sharp-libvips-linux-x64/']:
+        require(any(name.startswith(directory) for name in tree), 'Required static or native dependency missing')
+    config = json.loads(api.content(stage + '/.next', 'required-server-files.json'))
+    require(config['config']['basePath'] == state['mapping']['basePath'], 'Staged Next.js base path mismatch')
+
+
+def http_status(url):
+    result = subprocess.run(['curl', '--silent', '--proto', '=https', '--connect-timeout', '60', '--max-time', '120',
+                             '--output', os.devnull, '--write-out', '%{http_code}', url], capture_output=True, timeout=125)
+    require(result.returncode == 0, 'Unable to verify maintenance response')
+    return result.stdout.decode()
+
+
+def verify_health(base, commit=None):
+    env = {key: value for key, value in os.environ.items() if not key.startswith('CPANEL_')}
+    command = ['node', str(Path(__file__).with_name('deployment-checks.mjs')), base]
+    if commit:
+        command.append(commit)
+    result = subprocess.run(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1500)
+    require(result.returncode == 0, 'Public health verification failed')
+
+
+def fingerprint(api, directory):
+    tree = api.tree(directory)
+    names = [name for name in tree if name.endswith('.json')]
+    def read(name):
+        parent = str(Path(name).parent)
+        text = api.content(directory if parent == '.' else directory + '/' + parent, Path(name).name)
+        json.loads(text)  # Reject truncated JSON; never save its contents on the runner.
+        return name, digest(text)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        hashes = dict(pool.map(read, names))
+    return {'files': tree, 'json': hashes}
+
+
+def copied_snapshot(source, copied):
+    return (source['json'] == copied['json'] and
+            {key: value['size'] for key, value in source['files'].items()} ==
+            {key: value['size'] for key, value in copied['files'].items()})
+
+
+def wait_for_writers(api):
+    for _ in range(20):
+        if not api.exists(DATA + '.lock'):
+            return
+        time.sleep(2)
+    raise DeploymentError('CMS write lock did not drain; backup aborted')
+
+
+def copy_backup(api, state):
+    destination = state['backup']
+    before = fingerprint(api, DATA)
+    api.fileop('copy', DATA, destination + '/data')
+    copied = fingerprint(api, destination + '/data')
+    after = fingerprint(api, DATA)
+    require(before == after and copied_snapshot(before, copied) and not api.exists(DATA + '.lock'), 'CMS changed during snapshot; activation aborted')
+    api.fileop('copy', APP, destination + '/application')
+    def app_files(tree):
+        return {key: value['size'] for key, value in tree.items() if not key.startswith(('.next/cache/', 'tmp/'))}
+    require(app_files(api.tree(APP)) == app_files(api.tree(destination + '/application')), 'Application backup is incomplete')
+    config = api.listing(HOME)[Path(CONFIG).name]
+    api.fileop('copy', CONFIG, destination + '/private.env')
+    require(int(api.listing(destination)['private.env'].get('size') or 0) == int(config.get('size') or 0), 'Private configuration backup is incomplete')
+    current = api.listing(HOME)[Path(CONFIG).name]
+    require((config.get('mtime'), config.get('size')) == (current.get('mtime'), current.get('size')), 'Private configuration changed during backup')
+    require(digest(api.content(destination, 'private.env')) == state['mapping']['configHash'] == digest(api.content(HOME, Path(CONFIG).name)), 'Private configuration checksum changed')
+    api.write(destination + '/backup-manifest.json', json.dumps({'method': 'file-api-v1', 'release': state['release'],
+              'data': copied, 'routing': state['mapping']['routing'], 'oldBuild': state['mapping']['oldBuild']}))
+
+
+def restart(api):
+    if not api.exists(APP + '/tmp'):
+        # The only managed directory created outside ROOT is Passenger's restart directory.
+        api.call('Fileman', 'mkdir', {'path': APP, 'name': 'tmp', 'permissions': '0755'}, api2=True)
+    api.write(APP + '/tmp/restart.txt', datetime.now(timezone.utc).isoformat())
+
+
+def restore_routing(api, state):
+    for index, relative in enumerate(state['mapping']['routing']):
+        content = api.content(state['backup'], 'routing-' + str(index) + '.htaccess')
+        require(digest(content) == state['mapping']['routing'][relative], 'Saved routing checksum mismatch')
+        if relative == state['mapping']['htaccess']:
+            api.write(HOME + '/' + relative, content, routing=True)
+        else:
+            # Ancestor rules may belong to other applications; never overwrite them.
+            require(digest(api.content(str(Path(HOME + '/' + relative).parent), '.htaccess')) == digest(content), 'Ancestor routing changed during deployment')
+
+
+def recover(api, state, health=verify_health):
+    validate_state(state)
+    if not api.exists(LOCK):
+        return
+    owner = json.loads(api.content(LOCK, 'owner.json'))
+    require(owner['release'] == state['release'], 'Another deployment owns the interlock')
+    if state['phase'] in ('verified', 'complete', 'rolled-back'):
+        api.delete(LOCK)
+        return
+    directory = state['directory']
+    previous = directory + '/previous'
+    if api.exists(previous):
+        require(api.content(previous + '/.next', 'BUILD_ID').strip() == state['mapping']['oldBuild'], 'Previous application identity changed')
+        if api.exists(APP):
+            api.fileop('rename', APP, directory + '/failed')
+        api.fileop('rename', previous, APP)
+        restart(api)
+    else:
+        require(api.exists(APP) and api.content(APP + '/.next', 'BUILD_ID').strip() == state['mapping']['oldBuild'], 'Application state is uncertain; manual recovery required')
+    if state['phase'] not in ('prepared', 'staged', 'locked'):
+        restore_routing(api, state)
+    health(state['mapping']['basePath'], state['mapping'].get('oldCommit'))
+    record(api, state, 'rolled-back')
+    api.delete(LOCK)
+
+
+def cleanup_verified(api, state):
+    validate_state(state)
+    require(state['phase'] == 'verified', 'Cleanup requires a verified deployment')
+    for name in api.listing(ROOT):
+        target = ROOT + '/' + name
+        if target in (state['directory'], state['backup'], LOCK):
+            continue
+        if BACKUP.fullmatch(name) and api.exists(target + '/verified.json'):
+            marker = json.loads(api.content(target, 'verified.json'))
+            if marker.get('method') == 'file-api-v1':
+                api.delete(target)
+        elif RELEASE.fullmatch(name) and api.exists(target + '/state.json'):
+            old = json.loads(api.content(target, 'state.json'))
+            if old.get('method') == 'file-api-v1' and old.get('phase') in ('complete', 'rolled-back'):
+                api.delete(target)
+    for name in ['previous', 'release.zip']:
+        api.delete(state['directory'] + '/' + name)
+    record(api, state, 'complete')
+    api.delete(LOCK)
+
+
+def activate(api, state, health=verify_health, status=http_status):
+    validate_state(state)
+    directory = state['directory']
+    mapping = state['mapping']
+    require(inspect(api, mapping['basePath'] or '/', mapping['htaccess']) == mapping, 'Passenger mapping or original build changed')
+    health(mapping['basePath'], mapping.get('oldCommit'))
+    api.mkdir(ROOT, 'active.lock')
+    api.write(LOCK + '/owner.json', json.dumps({'release': state['release']}))
+    record(api, state, 'locked')
+    try:
+        api.mkdir(ROOT, Path(state['backup']).name)
+        for index, (relative, expected) in enumerate(mapping['routing'].items()):
+            api.fileop('copy', HOME + '/' + relative, state['backup'] + '/routing-' + str(index) + '.htaccess')
+            require(digest(api.content(state['backup'], 'routing-' + str(index) + '.htaccess')) == expected, 'Routing changed before backup')
+        route = HOME + '/' + mapping['htaccess']
+        original = api.content(str(Path(route).parent), '.htaccess')
+        require(digest(original) == mapping['routing'][mapping['htaccess']], 'Routing changed before maintenance')
+        record(api, state, 'maintenance')  # Journal intent before changing the live file.
+        maintenance = '# Temporary EdSoc deployment maintenance\nRewriteEngine On\nRewriteRule ^ - [R=503,L]\n' + original
+        api.write(route, maintenance, routing=True)
+        for suffix in ['', '/admin']:
+            require(status(ORIGIN + mapping['basePath'] + suffix + '?deploy-check=' + str(time.time_ns())) == '503', 'Maintenance response was not enforced')
+        wait_for_writers(api)
+        copy_backup(api, state)
+        record(api, state, 'backed-up')
+        require(api.content(str(Path(route).parent), '.htaccess') == maintenance, 'Routing changed during backup')
+        record(api, state, 'activating')
+        api.fileop('rename', APP, directory + '/previous')
+        api.fileop('rename', directory + '/' + state['release'], APP)
+        restart(api)
+        restore_routing(api, state)
+        health(mapping['basePath'], state['commit'])
+    except Exception:
+        try:
+            recover(api, state, health)
+        except Exception:
+            raise DeploymentError('Deployment failed and automatic recovery could not finish; keep the interlock and restore the private previous application and routing') from None
+        raise DeploymentError('Deployment failed; original application and routing restored, current CMS data retained') from None
+    api.write(state['backup'] + '/verified.json', json.dumps({'method': 'file-api-v1', 'commit': state['commit']}))
+    record(api, state, 'verified')
+    cleanup_verified(api, state)
+
+
+def stage_release(api):
+    state = json.loads(state_path().read_text())
+    validate_state(state)
+    file = Path(os.environ['RUNNER_TEMP']) / 'release.zip'
+    manifest = validate_archive(file, state['release'], state['commit'], state['mapping']['basePath'])
+    api.call('Variables', 'get_user_information', read=True)
+    api.upload(file, state['directory'], 'release.zip')
+    print('Upload confirmed; extracting privately.', flush=True)
+    api.extract(state['directory'], state['release'])
+    validate_stage(api, state, manifest)
+    record(api, state, 'staged')
+    return state
 
 
 def deploy(api):
-    state = json.loads(state_path().read_text())
-    request, directory = state['request'], state['directory']
-    require(directory == ROOT + '/' + request['release'] and RELEASE.fullmatch(request['release']), 'Invalid stored deployment state')
-    file = Path(os.environ['RUNNER_TEMP']) / 'release.zip'
-    validate_archive(file, request['release'], request['commit'], request['inspection']['basePath'])
-    # Authenticate again immediately before mutations; worker rechecks mapping.
-    api.call('Variables', 'get_user_information', read=True)
-    api.upload(file, directory, 'release.zip')
-    print('Release upload confirmed; extracting into private staging.', flush=True)
-    api.extract(directory, request['release'])
-    print('Extraction confirmed; starting host validation, backup and activation.', flush=True)
-    api.upload_json(request, directory, 'activate.json')
-    result = api.wait(directory, 'result.json', 2400)
-    require(result.get('status') == 'success', 'Host deployment failed; inspect the private result.json for phase and rollback status')
-    require(result.get('commit') == request['commit'], 'Wrong deployment result')
-    print('Deployment verified; one verified private backup retained on the hosting account.')
+    state = stage_release(api)
+    activate(api, state)
+    print('Deployment verified; one dated private backup retained.', flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('command', choices=['prepare', 'deploy', 'cleanup'])
+    parser.add_argument('command', choices=['prepare', 'stage', 'deploy', 'recover'])
     args = parser.parse_args()
     api = CPanel()
     if args.command == 'prepare':
         prepare(api)
     elif args.command == 'deploy':
         deploy(api)
+    elif args.command == 'stage':
+        stage_release(api)
+        print('Private staging verified; no application activation requested.', flush=True)
     elif state_path().exists():
-        state = json.loads(state_path().read_text())
-        directory = state['directory']
-        require(directory.startswith(ROOT + '/') and RELEASE.fullmatch(directory[len(ROOT) + 1:]), 'Invalid stored cleanup path')
-        expected = NODE + ' ' + directory + '/worker.mjs ' + directory + ' >/dev/null 2>&1'
-        require(state['command'] == expected, 'Invalid stored cron command')
-        api.stop(expected)
+        local = json.loads(state_path().read_text())
+        require(RELEASE.fullmatch(local['release']) and local['directory'] == ROOT + '/' + local['release'], 'Invalid recovery state')
+        state = json.loads(api.content(local['directory'], 'state.json'))
+        require(state['directory'] == local['directory'] and state['release'] == local['release'], 'Remote journal identity mismatch')
+        recover(api, state)
+
+
+def interrupted(*_):
+    raise DeploymentError('Deployment interrupted')
 
 
 if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, interrupted)
     try:
         main()
     except DeploymentError as error:
         print(str(error), file=sys.stderr)
         sys.exit(1)
     except Exception:
-        # Never print API responses, subprocess commands, config, or tracebacks.
-        print('Deployment stopped due to an unexpected local or API response error.', file=sys.stderr)
+        print('Deployment stopped due to an unexpected local or API response error; raw details suppressed.', file=sys.stderr)
         sys.exit(1)

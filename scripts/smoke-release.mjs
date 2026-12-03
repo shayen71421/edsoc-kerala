@@ -5,7 +5,7 @@ import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createServer } from 'node:net';
-import { health, check } from './cpanel-worker.mjs';
+import { health, check } from './deployment-checks.mjs';
 
 const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'edsoc-smoke-'));
 let child;
