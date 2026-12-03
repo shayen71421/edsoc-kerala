@@ -200,6 +200,8 @@ cPanel must allow File Manager UAPI plus API 2 `mkdir`, `search` and `fileop` op
 
 A green workflow means build, package and live health checks passed. Independently open the public pages, CMS sign-in and a published upload. Compare `/kerala-edsoc/deployment` with the workflow commit. Use your usual browser session to check authenticated editor functionality; automation only validates the sign-in form.
 
+For a failed API connection, the log reports the API operation, attempt, elapsed seconds and curl exit code without credentials or raw responses. Exit 6 indicates DNS failure, 7 a connection failure, 28 a timeout, and 35 or 60 a TLS failure. Four attempts near 60 seconds each suggest a connection-stage timeout; this alone does not prove a firewall block. If local access works but Actions repeatedly times out, provide the hosting administrator with the workflow failure timestamps to check network and security logs. Keep HTTPS certificate verification enabled.
+
 Each private backup contains `application/`, `data/` (including accounts and media), `private.env`, numbered `routing-*.htaccess` copies, `backup-manifest.json` and, after verification, `verified.json`. The manifest maps routing paths and records CMS file sizes and JSON hashes. The backup name identifies the deployment **before which** the snapshot was taken. `application/release.json`, if present, identifies the saved application's commit. Download backups privately through File Manager for off-host retention; they contain secrets and password hashes and must not be committed or uploaded as GitHub artifacts.
 
 For an ordinary code rollback, revert the bad commit on `main` and push a fresh deployment. To recover an interrupted deployment:

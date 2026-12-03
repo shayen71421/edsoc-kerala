@@ -112,19 +112,29 @@ class CPanel:
         if body is not None:
             config += 'data = ' + json.dumps(body) + '\n'
         environment = {k: v for k, v in os.environ.items() if not k.startswith('CPANEL_')}
-        for attempt in range(4 if read else 1):
+        attempts = 4 if read else 1
+        for attempt in range(attempts):
+            started = time.monotonic()
             try:
                 response = subprocess.run(command, input=config.encode(), stdout=subprocess.PIPE,
                                           stderr=subprocess.DEVNULL, env=environment, timeout=910)
                 if response.returncode:
-                    raise Uncertain('cPanel transport failed; server state may have changed')
+                    reason = {5: 'proxy DNS failure', 6: 'host DNS failure', 7: 'connection failed',
+                              22: 'HTTP error response', 28: 'timeout', 35: 'TLS handshake failed',
+                              60: 'TLS certificate verification failed'}.get(response.returncode, 'transport failed')
+                    raise Uncertain(f'cPanel transport failed: curl exit {response.returncode} ({reason}); server state may have changed')
                 parsed = json.loads(response.stdout)
-            except (subprocess.TimeoutExpired, ValueError):
-                failure = Uncertain('cPanel response was uncertain; inspect server state')
+            except subprocess.TimeoutExpired:
+                failure = Uncertain('cPanel process deadline exceeded; inspect server state')
+            except ValueError:
+                failure = Uncertain('cPanel returned invalid JSON; inspect server state')
             except Uncertain as error:
                 failure = error
             else:
                 return api_result(parsed, api2, operation)
+            # Only code-owned API names and numeric timing; never payloads, URLs or raw curl errors.
+            print(f'{module}/{operation}: attempt {attempt + 1}/{attempts}, '
+                  f'{time.monotonic() - started:.1f}s: {failure}', file=sys.stderr, flush=True)
             if not read or attempt == 3:
                 raise failure from None
             time.sleep(2 ** attempt)

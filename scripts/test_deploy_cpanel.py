@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -84,6 +85,40 @@ class Responses(unittest.TestCase):
     def test_plain_http_rejected(self):
         with self.assertRaises(deploy.DeploymentError):
             deploy.CPanel()
+
+    @patch.dict(os.environ, {'CPANEL_HOST': 'https://example.invalid:2083', 'CPANEL_USERNAME': 'edsockcieeekeral', 'CPANEL_API_TOKEN': 'test-secret'})
+    def test_transport_diagnostics_are_safe_and_reads_remain_bounded(self):
+        for code, reason in [(6, 'host DNS failure'), (7, 'connection failed'), (22, 'HTTP error response'),
+                             (28, 'timeout'), (35, 'TLS handshake failed'), (60, 'TLS certificate verification failed')]:
+            with self.subTest(code=code):
+                output = io.StringIO()
+                reply = subprocess.CompletedProcess([], code, b'test-secret private response', b'test-secret raw error')
+                with patch.object(deploy.subprocess, 'run', return_value=reply) as run, \
+                     patch.object(deploy.time, 'sleep') as sleep, patch.object(deploy.sys, 'stderr', output):
+                    with self.assertRaisesRegex(deploy.Uncertain, reason):
+                        deploy.CPanel().call('Variables', 'get_user_information', read=True)
+                self.assertEqual(run.call_count, 4)
+                self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2, 4])
+                self.assertIn(f'curl exit {code}', output.getvalue())
+                self.assertIn('Variables/get_user_information: attempt 4/4', output.getvalue())
+                for private in ['test-secret', 'example.invalid', 'edsockcieeekeral', 'private response', 'raw error']:
+                    self.assertNotIn(private, output.getvalue())
+
+    @patch.dict(os.environ, {'CPANEL_HOST': 'https://example.invalid:2083', 'CPANEL_USERNAME': 'edsockcieeekeral', 'CPANEL_API_TOKEN': 'test-secret'})
+    def test_diagnostics_do_not_replay_mutations_or_expose_invalid_responses(self):
+        failures = [subprocess.CompletedProcess([], 28, b'test-secret'),
+                    subprocess.CompletedProcess([], 0, b'test-secret'),
+                    subprocess.TimeoutExpired(['curl', 'test-secret'], 910, output=b'test-secret')]
+        for failure in failures:
+            output = io.StringIO()
+            with patch.object(deploy.subprocess, 'run', side_effect=[failure]) as run, \
+                 patch.object(deploy.time, 'sleep') as sleep, patch.object(deploy.sys, 'stderr', output):
+                with self.assertRaises(deploy.Uncertain) as caught:
+                    deploy.CPanel().call('Fileman', 'save_file_content', {'content': 'test-secret'})
+            self.assertEqual(run.call_count, 1)
+            sleep.assert_not_called()
+            self.assertIn('attempt 1/1', output.getvalue())
+            self.assertNotIn('test-secret', output.getvalue() + str(caught.exception))
 
 # The transport is replaced with cPanel-shaped responses backed by a temporary
 # filesystem. Activation, journaling, backup and rollback run unmodified.
