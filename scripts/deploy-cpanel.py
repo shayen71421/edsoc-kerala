@@ -94,8 +94,8 @@ class CPanel:
             endpoint = '/json-api/cpanel'
             params.update(cpanel_jsonapi_user=self.username, cpanel_jsonapi_apiversion=2,
                           cpanel_jsonapi_module=module, cpanel_jsonapi_func=operation)
-        command = ['curl', '--silent', '--fail', '--proto', '=https', '--connect-timeout', '60',
-                   '--max-time', '180' if read else '900', '--config', '-']
+        command = ['curl', '--silent', '--fail', '--proto', '=https', '--connect-timeout', '120',
+                   '--max-time', '300' if read else '900', '--config', '-']
         body = None
         if upload:
             command += ['--form-string', 'dir=' + params['dir'], '--form-string', 'overwrite=0',

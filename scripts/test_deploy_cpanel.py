@@ -77,7 +77,8 @@ class Responses(unittest.TestCase):
         args, kwargs = run.call_args
         self.assertNotIn('test-secret', ' '.join(args[0]))
         self.assertNotIn('--insecure', args[0])
-        self.assertIn('60', args[0])
+        self.assertEqual(args[0][args[0].index('--connect-timeout') + 1], '120')
+        self.assertEqual(args[0][args[0].index('--max-time') + 1], '300')
         self.assertIn(b'test-secret', kwargs['input'])
         self.assertNotIn('CPANEL_API_TOKEN', kwargs['env'])
 
@@ -116,6 +117,9 @@ class Responses(unittest.TestCase):
                 with self.assertRaises(deploy.Uncertain) as caught:
                     deploy.CPanel().call('Fileman', 'save_file_content', {'content': 'test-secret'})
             self.assertEqual(run.call_count, 1)
+            command = run.call_args.args[0]
+            self.assertEqual(command[command.index('--connect-timeout') + 1], '120')
+            self.assertEqual(command[command.index('--max-time') + 1], '900')
             sleep.assert_not_called()
             self.assertIn('attempt 1/1', output.getvalue())
             self.assertNotIn('test-secret', output.getvalue() + str(caught.exception))
