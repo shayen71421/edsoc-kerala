@@ -22,6 +22,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install deployment dependencies
+        run: python3 -m pip install --disable-pip-version-check -r scripts/requirements-deploy.txt
+
       - name: Inspect hosting before choosing build configuration
         id: hosting
         env:

@@ -5,7 +5,7 @@ Reads retry; uncertain mutations are reconciled before any further operation.
 A private journal and interlock make interrupted activation recoverable.
 """
 import argparse
-import concurrent.futures
+from contextlib import closing, contextmanager, ExitStack
 import signal
 from datetime import datetime, timezone
 import hashlib
@@ -16,10 +16,12 @@ import re
 import stat
 import subprocess
 import sys
-import tempfile
 import time
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlsplit
 import zipfile
+
+import requests
+from requests.adapters import HTTPAdapter
 
 HOME = '/home2/edsockcieeekeral'
 ROOT = HOME + '/.edsoc-deploy'
@@ -31,6 +33,9 @@ LOCK = ROOT + '/active.lock'
 ORIGIN = 'https://edsockc.ieeekerala.org'
 BACKUP = re.compile(r'backup-\d{4}-\d{2}-\d{2}-r-[a-f0-9]{40}-[0-9]+-[0-9]+\Z')
 RELEASE = re.compile(r'r-[a-f0-9]{40}-[0-9]+-[0-9]+\Z')
+CONNECT_TIMEOUT = 120
+READ_TIMEOUT = 300
+MUTATION_TIMEOUT = 900
 
 
 class DeploymentError(Exception):
@@ -44,6 +49,21 @@ class Uncertain(DeploymentError):
 def require(condition, message):
     if not condition:
         raise DeploymentError(message)
+
+
+@contextmanager
+def request_deadline(seconds):
+    # The deployment CLI is single-threaded on Linux. Requests' read timeout alone
+    # cannot bound a slow streamed response or upload's total elapsed time.
+    def expired(*_):
+        raise Uncertain('cPanel operation deadline exceeded; server state may have changed')
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def api_result(response, api2=False, operation=''):
@@ -86,6 +106,14 @@ class CPanel:
                 and not url.path and not url.query and not url.fragment, 'CPANEL_HOST must be an HTTPS origin')
         require(self.username == 'edsockcieeekeral', 'Unexpected cPanel account')
         require(bool(re.fullmatch(r'[A-Za-z0-9_-]+', self.token)), 'CPANEL_API_TOKEN is missing or invalid')
+        self.session = requests.Session()
+        # Avoid .netrc overriding token authentication or implicit proxy credentials.
+        self.session.trust_env = False
+        self.session.headers['Authorization'] = 'cpanel ' + self.username + ':' + self.token
+        self.session.mount('https://', HTTPAdapter(max_retries=0, pool_connections=1, pool_maxsize=1, pool_block=True))
+
+    def close(self):
+        self.session.close()
 
     def call(self, module, operation, params=None, *, api2=False, read=False, upload=None):
         params = dict(params or {})
@@ -94,45 +122,45 @@ class CPanel:
             endpoint = '/json-api/cpanel'
             params.update(cpanel_jsonapi_user=self.username, cpanel_jsonapi_apiversion=2,
                           cpanel_jsonapi_module=module, cpanel_jsonapi_func=operation)
-        command = ['curl', '--silent', '--fail', '--proto', '=https', '--connect-timeout', '120',
-                   '--max-time', '300' if read else '900', '--config', '-']
-        body = None
-        if upload:
-            command += ['--form-string', 'dir=' + params['dir'], '--form-string', 'overwrite=0',
-                        '--form', 'file-1=@' + str(upload) + ';filename=' + params['filename']]
-        else:
-            command += ['--request', 'GET' if read else 'POST']
-            if read:
-                endpoint += '?' + urlencode(params)
-            else:
-                body = urlencode(params)
-        command += [self.host + endpoint]
-        # Authorization travels on stdin, never argv, logs, source or artifacts.
-        config = 'header = ' + json.dumps('Authorization: cpanel ' + self.username + ':' + self.token) + '\n'
-        if body is not None:
-            config += 'data = ' + json.dumps(body) + '\n'
-        environment = {k: v for k, v in os.environ.items() if not k.startswith('CPANEL_')}
+        require(not (upload and read), 'Upload cannot be a read operation')
+        limit = READ_TIMEOUT if read else MUTATION_TIMEOUT
         attempts = 4 if read else 1
         for attempt in range(attempts):
             started = time.monotonic()
             try:
-                response = subprocess.run(command, input=config.encode(), stdout=subprocess.PIPE,
-                                          stderr=subprocess.DEVNULL, env=environment, timeout=910)
-                if response.returncode:
-                    reason = {5: 'proxy DNS failure', 6: 'host DNS failure', 7: 'connection failed',
-                              22: 'HTTP error response', 28: 'timeout', 35: 'TLS handshake failed',
-                              60: 'TLS certificate verification failed'}.get(response.returncode, 'transport failed')
-                    raise Uncertain(f'cPanel transport failed: curl exit {response.returncode} ({reason}); server state may have changed')
-                parsed = json.loads(response.stdout)
-            except subprocess.TimeoutExpired:
-                failure = Uncertain('cPanel process deadline exceeded; inspect server state')
+                with request_deadline(limit), ExitStack() as stack:
+                    options = {'params' if read else 'data': params}
+                    if upload:
+                        file = stack.enter_context(open(upload, 'rb'))
+                        options = {'data': {'dir': params['dir'], 'overwrite': '0'},
+                                   'files': {'file-1': (params['filename'], file, 'application/zip')}}
+                    response = stack.enter_context(self.session.request(
+                        'GET' if read else 'POST', self.host + endpoint, **options,
+                        timeout=(CONNECT_TIMEOUT, limit), allow_redirects=False,
+                        stream=True, verify=self.session.verify))
+                    # Fully consume even error responses before returning the connection.
+                    response.content
+                    response.raise_for_status()
+                    if 300 <= response.status_code < 400:
+                        raise Uncertain('cPanel redirect refused; server state may have changed')
+                    parsed = response.json()
+            except requests.exceptions.SSLError:
+                failure = Uncertain('cPanel TLS verification or handshake failed; inspect server state')
+            except requests.exceptions.ConnectTimeout:
+                failure = Uncertain('cPanel connection timeout; inspect server state')
+            except requests.exceptions.Timeout:
+                failure = Uncertain('cPanel response timeout; server state may have changed')
+            except requests.exceptions.HTTPError as error:
+                failure = Uncertain(f'cPanel HTTP {error.response.status_code}; server state may have changed')
             except ValueError:
                 failure = Uncertain('cPanel returned invalid JSON; inspect server state')
+            except requests.exceptions.RequestException:
+                failure = Uncertain('cPanel connection or response interrupted; server state may have changed')
             except Uncertain as error:
                 failure = error
             else:
                 return api_result(parsed, api2, operation)
-            # Only code-owned API names and numeric timing; never payloads, URLs or raw curl errors.
+            # Only code-owned names, categories and timing; never payloads or raw exceptions.
             print(f'{module}/{operation}: attempt {attempt + 1}/{attempts}, '
                   f'{time.monotonic() - started:.1f}s: {failure}', file=sys.stderr, flush=True)
             if not read or attempt == 3:
@@ -419,8 +447,7 @@ def fingerprint(api, directory):
         text = api.content(directory if parent == '.' else directory + '/' + parent, Path(name).name)
         json.loads(text)  # Reject truncated JSON; never save its contents on the runner.
         return name, digest(text)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        hashes = dict(pool.map(read, names))
+    hashes = dict(map(read, names))
     return {'files': tree, 'json': hashes}
 
 
@@ -591,20 +618,20 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('command', choices=['prepare', 'stage', 'deploy', 'recover'])
     args = parser.parse_args()
-    api = CPanel()
-    if args.command == 'prepare':
-        prepare(api)
-    elif args.command == 'deploy':
-        deploy(api)
-    elif args.command == 'stage':
-        stage_release(api)
-        print('Private staging verified; no application activation requested.', flush=True)
-    elif state_path().exists():
-        local = json.loads(state_path().read_text())
-        require(RELEASE.fullmatch(local['release']) and local['directory'] == ROOT + '/' + local['release'], 'Invalid recovery state')
-        state = json.loads(api.content(local['directory'], 'state.json'))
-        require(state['directory'] == local['directory'] and state['release'] == local['release'], 'Remote journal identity mismatch')
-        recover(api, state)
+    with closing(CPanel()) as api:
+        if args.command == 'prepare':
+            prepare(api)
+        elif args.command == 'deploy':
+            deploy(api)
+        elif args.command == 'stage':
+            stage_release(api)
+            print('Private staging verified; no application activation requested.', flush=True)
+        elif state_path().exists():
+            local = json.loads(state_path().read_text())
+            require(RELEASE.fullmatch(local['release']) and local['directory'] == ROOT + '/' + local['release'], 'Invalid recovery state')
+            state = json.loads(api.content(local['directory'], 'state.json'))
+            require(state['directory'] == local['directory'] and state['release'] == local['release'], 'Remote journal identity mismatch')
+            recover(api, state)
 
 
 def interrupted(*_):

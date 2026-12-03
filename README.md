@@ -196,13 +196,15 @@ cPanel must allow File Manager UAPI plus API 2 `mkdir`, `search` and `fileop` op
 
 [API 2 file operations](https://api.docs.cpanel.net/cpanel-api-2/cpanel-api-2-modules-fileman/cpanel-api-2-functions-fileman-fileop) are used for extraction, copy and rename. HTTP 200 alone is never treated as operation success. HTTPS certificate verification is always enabled. API connections allow 120 seconds, reads 300 seconds and mutations 15 minutes. Transient reads retry four times with bounded backoff. An uncertain upload/extraction/copy stops without retry; a rename is accepted only if reconciliation proves the source disappeared and the destination exists. Destructive operations validate their paths and cannot delete the deployment root, live application or CMS directory.
 
+The workflow installs the pinned Python deployment dependency from `scripts/requirements-deploy.txt` before hosting inspection. Each command keeps one `requests.Session` open until it exits, consumes and closes responses, and reuses available HTTPS connections. Snapshot JSON reads are sequential so the session is not shared across threads. A server-closed idle connection is reopened; a lost mutation response still requires reconciliation, never an automatic replay. Adapter retries and redirects are disabled. Linux main-thread deadlines retain the total 300-/900-second operation limits in addition to connection/read timeouts. Authentication remains in memory; `.netrc` and environment proxy settings are ignored so they cannot replace or redirect it. `prepare`, `deploy` and `recover` are separate processes with separate sessions.
+
 ### Verification, backups and rollback
 
 A green workflow means build, package and live health checks passed. Independently open the public pages, CMS sign-in and a published upload. Compare `/kerala-edsoc/deployment` with the workflow commit. Use your usual browser session to check authenticated editor functionality; automation only validates the sign-in form.
 
 Public health and maintenance requests allow 120 seconds to connect and 300 seconds per request. Health checks follow at most three redirects for trailing-slash canonicalization on the same HTTPS origin and page; changes to the domain, base path or page are rejected before following. Maintenance checks still require a direct 503 response. The health checker starts no new requests after its ten-minute budget and reports the failed page/check plus the HTTP status, curl exit code or validation reason, without response bodies or private media filenames. A failure before the deployment lock is acquired leaves the current application active.
 
-For a failed API connection, the log reports the API operation, attempt, elapsed seconds and curl exit code without credentials or raw responses. Exit 6 indicates DNS failure, 7 a connection failure, 28 a timeout, and 35 or 60 a TLS failure. Repeated attempts ending near the connection timeout suggest a connection-stage timeout; this alone does not prove a firewall block. Increasing the timeout accommodates slow connections but cannot resolve a blocked connection. If local access works but Actions repeatedly times out, provide the hosting administrator with the workflow failure timestamps to check network and security logs. Keep HTTPS certificate verification enabled.
+For a failed API connection, the log reports the API operation, attempt, elapsed seconds and a safe category: connection timeout, response timeout, TLS failure, numeric HTTP status, invalid JSON, interrupted connection/response, or total deadline exceeded. It never prints raw exceptions or response bodies. Public health checks still use curl and report its numeric exit code. Repeated attempts ending near the connection timeout suggest a connection-stage timeout; this alone does not prove a firewall block. Connection reuse and longer timeouts cannot resolve a blocked initial connection. If local access works but Actions repeatedly times out, provide the hosting administrator with the workflow failure timestamps to check network and security logs. Keep HTTPS certificate verification enabled.
 
 Each private backup contains `application/`, `data/` (including accounts and media), `private.env`, numbered `routing-*.htaccess` copies, `backup-manifest.json` and, after verification, `verified.json`. The manifest maps routing paths and records CMS file sizes and JSON hashes. The backup name identifies the deployment **before which** the snapshot was taken. `application/release.json`, if present, identifies the saved application's commit. Download backups privately through File Manager for off-host retention; they contain secrets and password hashes and must not be committed or uploaded as GitHub artifacts.
 
@@ -219,9 +221,11 @@ Recovering CMS records is a separate disaster-recovery operation: pause requests
 ### Test locally before committing
 
 ```sh
+python3 -m venv /tmp/edsoc-deploy-venv
+/tmp/edsoc-deploy-venv/bin/python -m pip install -r scripts/requirements-deploy.txt
 npm ci
 node --test scripts/deployment.test.mjs
-python3 -m unittest discover -s scripts -p 'test_*.py'
+/tmp/edsoc-deploy-venv/bin/python -m unittest discover -s scripts -p 'test_*.py'
 bash -n scripts/package-cpanel.sh
 NEXT_PUBLIC_BASE_PATH=/kerala-edsoc npm run build
 bash scripts/package-cpanel.sh /tmp/edsoc-test.zip edsoc-test
@@ -230,7 +234,9 @@ node scripts/smoke-release.mjs /tmp/edsoc-test.zip
 
 Use the verified base path for deployable builds. Tests exercise successful activation, failed extraction/API responses, failed backup and health checks, uncertain rename reconciliation, rollback, maintenance enforcement, the CMS write lock, consistency checks, preservation of later edits/media/accounts, and narrowly scoped cleanup. The smoke test starts the package with disposable CMS records; it does not access production data.
 
-For an API staging test, supply the three cPanel secrets through the process environment, set a private `RUNNER_TEMP`, `GITHUB_OUTPUT` file, full `GITHUB_SHA`, numeric `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`, then run `python3 scripts/deploy-cpanel.py prepare`. Package to `$RUNNER_TEMP/release.zip` with the generated release name and run `python3 scripts/deploy-cpanel.py stage`. This uploads, extracts and validates privately **without activation**. Use a fresh run identifier for each test. The `deploy` command stages and activates a fresh release; it is intended for the serialized workflow. Keep credentials out of shell arguments and do not source untrusted shell files to load them.
+Transport tests start an isolated HTTPS server with a temporary trusted certificate (OpenSSL is required). They count actual accepted connections, exercise server-closed connections, multipart uploads, rejected certificates, total deadlines and lost responses, and prove uncertain writes are not sent twice. On December 3, 2026, a separate local read-only comparison made three account-information calls per transport: curl opened three connections (8.699/4.609/3.071 seconds); the session opened one (1.943/0.435/0.452 seconds). All six calls succeeded. Reuse was confirmed and latency was lower in this small sequential sample; reliability improvement and connectivity from GitHub runners remain unproven. No application or CMS writes were made for that comparison.
+
+For an API staging test, activate the deployment virtual environment (`source /tmp/edsoc-deploy-venv/bin/activate`), supply the three cPanel secrets through the process environment, set a private `RUNNER_TEMP`, `GITHUB_OUTPUT` file, full `GITHUB_SHA`, numeric `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`, then run `python3 scripts/deploy-cpanel.py prepare`. Package to `$RUNNER_TEMP/release.zip` with the generated release name and run `python3 scripts/deploy-cpanel.py stage`. This uploads, extracts and validates privately **without activation**. Use a fresh run identifier for each test. The `deploy` command stages and activates a fresh release; it is intended for the serialized workflow. Keep credentials out of shell arguments and do not source untrusted shell files to load them.
 
 ## Move or restore the cPanel backup
 

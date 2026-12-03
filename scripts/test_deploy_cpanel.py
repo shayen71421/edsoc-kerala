@@ -86,19 +86,27 @@ class Responses(unittest.TestCase):
         self.assertEqual((api.reads, api.writes), (2, 1))
 
     @patch.dict(os.environ, {'CPANEL_HOST': 'https://example.invalid:2083', 'CPANEL_USERNAME': 'edsockcieeekeral', 'CPANEL_API_TOKEN': 'test-secret'})
-    def test_transient_reads_retry_and_credentials_never_enter_argv(self):
-        replies = [subprocess.CompletedProcess([], 28, b''), subprocess.CompletedProcess([], 0, json.dumps({'status': 1, 'data': {}}).encode())]
-        with patch.object(deploy.subprocess, 'run', side_effect=replies) as run, patch.object(deploy.time, 'sleep') as sleep:
-            deploy.CPanel().call('Variables', 'get_user_information', read=True)
-        self.assertEqual(run.call_count, 2)
+    def test_session_retries_only_reads_and_keeps_tls_and_timeouts(self):
+        api = deploy.CPanel()
+        self.addCleanup(api.close)
+        response = unittest.mock.MagicMock()
+        response.__enter__.return_value = response
+        response.status_code = 200
+        response.json.return_value = {'status': 1, 'data': {}}
+        with patch.object(api.session, 'request', side_effect=[deploy.requests.ConnectTimeout('test-secret'), response]) as request, \
+             patch.object(deploy.time, 'sleep') as sleep, patch.object(deploy.sys, 'stderr', io.StringIO()):
+            self.assertEqual(api.call('Variables', 'get_user_information', read=True), {})
+        self.assertEqual(request.call_count, 2)
         sleep.assert_called_once_with(1)
-        args, kwargs = run.call_args
-        self.assertNotIn('test-secret', ' '.join(args[0]))
-        self.assertNotIn('--insecure', args[0])
-        self.assertEqual(args[0][args[0].index('--connect-timeout') + 1], '120')
-        self.assertEqual(args[0][args[0].index('--max-time') + 1], '300')
-        self.assertIn(b'test-secret', kwargs['input'])
-        self.assertNotIn('CPANEL_API_TOKEN', kwargs['env'])
+        kwargs = request.call_args.kwargs
+        self.assertEqual(kwargs['timeout'], (120, 300))
+        self.assertTrue(kwargs['verify'])
+        self.assertFalse(kwargs['allow_redirects'])
+        self.assertTrue(kwargs['stream'])
+        self.assertEqual(api.session.headers['Authorization'], 'cpanel edsockcieeekeral:test-secret')
+        self.assertFalse(api.session.trust_env)
+        self.assertEqual(api.session.get_adapter(api.host).max_retries.total, 0)
+        response.__exit__.assert_called_once()
 
     @patch.dict(os.environ, {'CPANEL_HOST': 'http://example.invalid', 'CPANEL_USERNAME': 'edsockcieeekeral', 'CPANEL_API_TOKEN': 'test-secret'})
     def test_plain_http_rejected(self):
@@ -107,40 +115,51 @@ class Responses(unittest.TestCase):
 
     @patch.dict(os.environ, {'CPANEL_HOST': 'https://example.invalid:2083', 'CPANEL_USERNAME': 'edsockcieeekeral', 'CPANEL_API_TOKEN': 'test-secret'})
     def test_transport_diagnostics_are_safe_and_reads_remain_bounded(self):
-        for code, reason in [(6, 'host DNS failure'), (7, 'connection failed'), (22, 'HTTP error response'),
-                             (28, 'timeout'), (35, 'TLS handshake failed'), (60, 'TLS certificate verification failed')]:
-            with self.subTest(code=code):
-                output = io.StringIO()
-                reply = subprocess.CompletedProcess([], code, b'test-secret private response', b'test-secret raw error')
-                with patch.object(deploy.subprocess, 'run', return_value=reply) as run, \
-                     patch.object(deploy.time, 'sleep') as sleep, patch.object(deploy.sys, 'stderr', output):
-                    with self.assertRaisesRegex(deploy.Uncertain, reason):
-                        deploy.CPanel().call('Variables', 'get_user_information', read=True)
-                self.assertEqual(run.call_count, 4)
-                self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2, 4])
-                self.assertIn(f'curl exit {code}', output.getvalue())
-                self.assertIn('Variables/get_user_information: attempt 4/4', output.getvalue())
-                for private in ['test-secret', 'example.invalid', 'edsockcieeekeral', 'private response', 'raw error']:
-                    self.assertNotIn(private, output.getvalue())
+        errors = [(deploy.requests.ConnectTimeout, 'connection timeout'),
+                  (deploy.requests.ReadTimeout, 'response timeout'),
+                  (deploy.requests.exceptions.SSLError, 'TLS verification or handshake failed'),
+                  (deploy.requests.ConnectionError, 'connection or response interrupted')]
+        api = deploy.CPanel()
+        self.addCleanup(api.close)
+        for error_type, reason in errors:
+            output = io.StringIO()
+            with patch.object(api.session, 'request', side_effect=error_type('test-secret')) as request, \
+                 patch.object(deploy.time, 'sleep') as sleep, patch.object(deploy.sys, 'stderr', output):
+                with self.assertRaisesRegex(deploy.Uncertain, reason):
+                    api.call('Variables', 'get_user_information', read=True)
+            self.assertEqual(request.call_count, 4)
+            self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2, 4])
+            self.assertIn('Variables/get_user_information: attempt 4/4', output.getvalue())
+            for private in ['test-secret', 'example.invalid', 'edsockcieeekeral']:
+                self.assertNotIn(private, output.getvalue())
 
     @patch.dict(os.environ, {'CPANEL_HOST': 'https://example.invalid:2083', 'CPANEL_USERNAME': 'edsockcieeekeral', 'CPANEL_API_TOKEN': 'test-secret'})
-    def test_diagnostics_do_not_replay_mutations_or_expose_invalid_responses(self):
-        failures = [subprocess.CompletedProcess([], 28, b'test-secret'),
-                    subprocess.CompletedProcess([], 0, b'test-secret'),
-                    subprocess.TimeoutExpired(['curl', 'test-secret'], 910, output=b'test-secret')]
-        for failure in failures:
+    def test_diagnostics_do_not_replay_mutations_and_close_invalid_responses(self):
+        api = deploy.CPanel()
+        self.addCleanup(api.close)
+        response = unittest.mock.MagicMock()
+        response.__enter__.return_value = response
+        response.status_code = 200
+        response.json.side_effect = ValueError('test-secret')
+        for reply in [deploy.requests.ReadTimeout('test-secret'), response]:
             output = io.StringIO()
-            with patch.object(deploy.subprocess, 'run', side_effect=[failure]) as run, \
+            with patch.object(api.session, 'request', side_effect=[reply]) as request, \
                  patch.object(deploy.time, 'sleep') as sleep, patch.object(deploy.sys, 'stderr', output):
                 with self.assertRaises(deploy.Uncertain) as caught:
-                    deploy.CPanel().call('Fileman', 'save_file_content', {'content': 'test-secret'})
-            self.assertEqual(run.call_count, 1)
-            command = run.call_args.args[0]
-            self.assertEqual(command[command.index('--connect-timeout') + 1], '120')
-            self.assertEqual(command[command.index('--max-time') + 1], '900')
+                    api.call('Fileman', 'save_file_content', {'content': 'test-secret'})
+            self.assertEqual(request.call_count, 1)
+            self.assertEqual(request.call_args.kwargs['timeout'], (120, 900))
             sleep.assert_not_called()
             self.assertIn('attempt 1/1', output.getvalue())
             self.assertNotIn('test-secret', output.getvalue() + str(caught.exception))
+        response.__exit__.assert_called_once()
+
+    def test_main_always_closes_session_on_failure(self):
+        with patch.object(deploy, 'CPanel') as constructor, patch.object(deploy, 'prepare', side_effect=deploy.DeploymentError('stopped')), \
+             patch.object(deploy.sys, 'argv', ['deploy-cpanel.py', 'prepare']):
+            with self.assertRaises(deploy.DeploymentError):
+                deploy.main()
+        constructor.return_value.close.assert_called_once()
 
 # The transport is replaced with cPanel-shaped responses backed by a temporary
 # filesystem. Activation, journaling, backup and rollback run unmodified.
