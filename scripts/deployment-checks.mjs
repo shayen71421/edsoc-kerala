@@ -27,56 +27,82 @@ export async function inventory(root, relative = '') {
   return result;
 }
 
-async function get(url) {
-  const { stdout } = await exec('curl', ['--silent', '--fail', '--proto', '=https',
-    '--connect-timeout', '60', '--max-time', '120', '--header', 'Cache-Control: no-cache',
-    '--write-out', '\n%{http_code}\n%{content_type}', url], { timeout: 125000, maxBuffer: 12 * 1024 * 1024 });
+export async function get(url, execute = exec) {
+  const { stdout } = await execute('curl', ['--silent', '--proto', '=https',
+    '--connect-timeout', '120', '--max-time', '300', '--header', 'Cache-Control: no-cache',
+    '--write-out', '\n%{http_code}\n%{content_type}\n%{redirect_url}', url], { timeout: 305000, maxBuffer: 12 * 1024 * 1024 });
   const split = stdout.lastIndexOf('\n');
   const previous = stdout.lastIndexOf('\n', split - 1);
-  return { body: stdout.slice(0, previous), status: Number(stdout.slice(previous + 1, split)), type: stdout.slice(split + 1) };
+  const bodyEnd = stdout.lastIndexOf('\n', previous - 1);
+  return { body: stdout.slice(0, bodyEnd), status: Number(stdout.slice(bodyEnd + 1, previous)),
+    type: stdout.slice(previous + 1, split), redirect: stdout.slice(split + 1) };
 }
 
-export async function health(basePath, commit, { request = get, attempts = 5, delay = sleep } = {}) {
+class HealthError extends Error {}
+const expect = (value, reason) => { if (!value) throw new HealthError(reason); };
+
+export async function health(basePath, commit, { request = get, attempts = 5, delay = sleep, report = () => {} } = {}) {
   const base = 'https://edsockc.ieeekerala.org' + basePath;
   const deadline = Date.now() + 10 * 60 * 1000;
-  const read = async url => {
-    check(Date.now() < deadline, 'Health deadline exceeded');
-    return request(url);
+  let current = 'Homepage';
+  const read = async (url, label) => {
+    current = label;
+    const original = new URL(url);
+    for (let redirects = 0; ; redirects++) {
+      expect(Date.now() < deadline, 'health deadline exceeded');
+      const response = await request(url);
+      if (![301, 302, 303, 307, 308].includes(response.status)) {
+        expect(response.status === 200, Number.isInteger(response.status) ? `HTTP ${response.status}` : 'invalid HTTP status');
+        return response;
+      }
+      expect(redirects < 3, 'redirect limit exceeded');
+      expect(response.redirect, 'redirect target missing');
+      const next = new URL(response.redirect, url);
+      // Follow slash canonicalization only; never request another origin or public path.
+      expect(next.origin === original.origin && !next.username && !next.password &&
+        next.pathname.replace(/\/$/, '') === original.pathname.replace(/\/$/, ''), 'redirect changed the public URL');
+      url = next.href;
+    }
   };
-  const pages = ['', '/awards', '/achievements', '/execom', '/gallery', '/papers', '/fundings-received', '/admin'];
+  const pages = [['', 'Homepage'], ['/awards', 'Awards'], ['/achievements', 'Achievements'], ['/execom', 'Execom'],
+    ['/gallery', 'Gallery'], ['/papers', 'Papers'], ['/fundings-received', 'Funding'], ['/admin', 'CMS sign-in']];
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
       if (commit) {
-        const marker = await read(base + '/deployment?check=' + Date.now());
-        check(marker.status === 200 && JSON.parse(marker.body).commit === commit, 'Commit marker mismatch');
+        const marker = await read(base + '/deployment?check=' + Date.now(), 'Commit marker');
+        expect(JSON.parse(marker.body).commit === commit, 'commit marker mismatch');
       }
       const html = [];
-      for (const page of pages) {
-        // Next.js uses the base URI without a trailing slash for subpath roots.
-        const response = await read(base + (page || (basePath ? '' : '/')) + '?check=' + Date.now());
-        check(response.status === 200 && /text\/html/.test(response.type) && /<h1[ >]/.test(response.body), 'Public page failed');
-        if (page === '/admin') check(/Editor sign in/.test(response.body) && /type="password"/.test(response.body), 'CMS sign-in unavailable');
+      for (const [page, label] of pages) {
+        const response = await read(base + (page || (basePath ? '' : '/')) + '?check=' + Date.now(), label);
+        expect(/text\/html/.test(response.type) && /<h1[ >]/.test(response.body), 'expected page HTML missing');
+        if (page === '/admin') expect(/Editor sign in/.test(response.body) && /type="password"/.test(response.body), 'sign-in form unavailable');
         html.push(response.body);
       }
-      const sitemap = await read(base + '/sitemap.xml?check=' + Date.now());
-      check(sitemap.status === 200 && /<urlset/.test(sitemap.body), 'Sitemap unavailable');
+      const sitemap = await read(base + '/sitemap.xml?check=' + Date.now(), 'Sitemap');
+      expect(/<urlset/.test(sitemap.body), 'sitemap content unavailable');
       const locations = [...sitemap.body.matchAll(/<loc>([^<]+)<\/loc>/g)].map(match => match[1]);
-      check(locations.length > 0 && locations.every(url => url === base || url.startsWith(base + '/')), 'Sitemap base path changed');
+      expect(locations.length > 0 && locations.every(url => url === base || url.startsWith(base + '/')), 'sitemap base path changed');
+      current = 'CMS media';
       const media = [...html.join('\n').matchAll(/(?:src|href)="([^"<>]*\/media\/[^"<>?]+)"/g)]
         .map(match => match[1]).find(url => url.startsWith(basePath + '/media/'));
-      check(media, 'No representative CMS media found');
-      const image = await read('https://edsockc.ieeekerala.org' + media);
-      check(image.status === 200 && /^(image\/|application\/pdf)/.test(image.type) && image.body.length > 0, 'CMS media unavailable');
-      const asset = await read(base + '/images/chapter.jpg');
-      check(asset.status === 200 && /^image\//.test(asset.type), 'Static media unavailable');
+      expect(media, 'no representative media found');
+      const image = await read('https://edsockc.ieeekerala.org' + media, 'CMS media');
+      expect(/^(image\/|application\/pdf)/.test(image.type) && image.body.length > 0, 'media content unavailable');
+      const asset = await read(base + '/images/chapter.jpg', 'Static media');
+      expect(/^image\//.test(asset.type), 'image content unavailable');
       // Recheck last so an old process cannot satisfy most pages then hide a bad restart.
       if (commit) {
-        const final = await read(base + '/deployment?check=' + Date.now());
-        check(final.status === 200 && JSON.parse(final.body).commit === commit, 'Commit marker mismatch');
+        const final = await read(base + '/deployment?check=' + Date.now(), 'Commit marker');
+        expect(JSON.parse(final.body).commit === commit, 'commit marker mismatch');
       }
       return;
-    } catch {
-      if (attempt === attempts - 1) throw new Error('Health verification failed');
+    } catch (error) {
+      const reason = error instanceof HealthError ? error.message : Number.isInteger(error?.code) ?
+        `curl exit ${error.code}${error.code === 28 ? ' (timeout)' : ''}` : 'request or response validation failed';
+      const detail = `${current}: ${reason}`;
+      report(`Health attempt ${attempt + 1}/${attempts}: ${detail}`);
+      if (attempt === attempts - 1 || Date.now() >= deadline) throw new HealthError(`Health verification failed: ${detail}`);
       await delay(Math.min(30000, 5000 * 2 ** attempt));
     }
   }
@@ -84,7 +110,7 @@ export async function health(basePath, commit, { request = get, attempts = 5, de
 
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  health(process.argv[2], process.argv[3] || null).then(() => {
+  health(process.argv[2], process.argv[3] || null, { report: message => console.error(message) }).then(() => {
     console.log('Public pages, sign-in, sitemap, media and release marker verified.');
-  }).catch(() => { console.error('Public health verification failed.'); process.exitCode = 1; });
+  }).catch(error => { console.error(error instanceof HealthError ? error.message : 'Public health verification failed.'); process.exitCode = 1; });
 }

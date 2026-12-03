@@ -395,8 +395,8 @@ def validate_stage(api, state, manifest):
 
 
 def http_status(url):
-    result = subprocess.run(['curl', '--silent', '--proto', '=https', '--connect-timeout', '60', '--max-time', '120',
-                             '--output', os.devnull, '--write-out', '%{http_code}', url], capture_output=True, timeout=125)
+    result = subprocess.run(['curl', '--silent', '--proto', '=https', '--connect-timeout', '120', '--max-time', '300',
+                             '--output', os.devnull, '--write-out', '%{http_code}', url], capture_output=True, timeout=305)
     require(result.returncode == 0, 'Unable to verify maintenance response')
     return result.stdout.decode()
 
@@ -406,7 +406,8 @@ def verify_health(base, commit=None):
     command = ['node', str(Path(__file__).with_name('deployment-checks.mjs')), base]
     if commit:
         command.append(commit)
-    result = subprocess.run(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1500)
+    # The health helper emits only fixed check labels, safe reasons and numeric codes.
+    result = subprocess.run(command, env=env, stdout=subprocess.DEVNULL, timeout=1500)
     require(result.returncode == 0, 'Public health verification failed')
 
 

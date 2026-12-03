@@ -17,6 +17,24 @@ def api2(rows):
 
 
 class Responses(unittest.TestCase):
+    @patch.dict(os.environ, {'CPANEL_API_TOKEN': 'test-secret'})
+    def test_health_diagnostics_are_visible_without_cpanel_credentials(self):
+        with patch.object(deploy.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)) as run:
+            with self.assertRaisesRegex(deploy.DeploymentError, 'Public health verification failed'):
+                deploy.verify_health('/kerala-edsoc')
+        kwargs = run.call_args.kwargs
+        self.assertNotIn('CPANEL_API_TOKEN', kwargs['env'])
+        self.assertIsNone(kwargs.get('stderr'))
+
+    def test_maintenance_check_uses_longer_timeouts_without_following_redirects(self):
+        with patch.object(deploy.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, b'503')) as run:
+            self.assertEqual(deploy.http_status('https://example.invalid/'), '503')
+        command = run.call_args.args[0]
+        self.assertEqual(command[command.index('--connect-timeout') + 1], '120')
+        self.assertEqual(command[command.index('--max-time') + 1], '300')
+        self.assertNotIn('--location', command)
+        self.assertNotIn('--insecure', command)
+
     def test_http_success_does_not_hide_failed_extraction(self):
         for row in [{'result': 0}, {'result': 1, 'err': 'secret error'},
                     {'result': 1, 'output': 'cannot create output file'},

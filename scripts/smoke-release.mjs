@@ -29,7 +29,8 @@ try {
     const source = new URL(url);
     const local = 'http://127.0.0.1:' + port + source.pathname + source.search;
     const response = await fetch(local, { redirect: 'manual', signal: AbortSignal.timeout(15000) });
-    return { status: response.status, body: await response.text(), type: response.headers.get('content-type') || '' };
+    return { status: response.status, body: await response.text(), type: response.headers.get('content-type') || '',
+      redirect: response.headers.get('location') || '' };
   };
   await health(release.basePath, release.commit, { request, attempts: 5 });
   const accounts = await fs.readdir(data);
